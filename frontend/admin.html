@@ -282,6 +282,107 @@
       margin-bottom: 1.5rem;
     }
 
+    /* ── MEDIA & CROP STUDIO ── */
+    .media-thumb-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 1rem;
+    }
+    .media-item-card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .media-item-preview {
+      aspect-ratio: 16 / 10;
+      background: #060609;
+      position: relative;
+      overflow: hidden;
+    }
+    .media-item-preview img,
+    .media-item-preview video,
+    .media-item-preview iframe {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border: none;
+      display: block;
+    }
+    .std-admin-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1rem;
+    }
+    .std-admin-card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+    .std-admin-mini-preview {
+      width: 130px;
+      height: 80px;
+      margin-left: auto;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border-hi);
+      background: #050508;
+    }
+    .std-admin-mini-preview img,
+    .std-admin-mini-preview video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .crop-studio-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 0.85fr;
+      gap: 1.15rem;
+      align-items: start;
+    }
+    .crop-canvas-stage {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      background: #040407;
+      border: 1px dashed var(--border-hi);
+      border-radius: 14px;
+      overflow: hidden;
+      position: relative;
+      cursor: grab;
+      touch-action: none;
+    }
+    .crop-canvas-stage:active { cursor: grabbing; }
+    .crop-canvas-stage canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .crop-preview-box {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      background: #040407;
+      border: 1px solid var(--accent);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .crop-preview-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    @media (max-width: 820px) {
+      .crop-studio-grid { grid-template-columns: 1fr; }
+    }
+
     .admin-only-el { display: none; }
     body.role-admin .console-sidebar-group.admin-only-el { display: block; }
     body.role-admin .console-tab-btn.admin-only-el { display: flex; }
@@ -365,6 +466,7 @@
       <div class="sidebar-nav">
         <button type="button" class="console-tab-btn" data-tab="store"><span>Store Products</span></button>
         <button type="button" class="console-tab-btn" data-tab="pricing"><span>Service Pricing</span></button>
+        <button type="button" class="console-tab-btn" data-tab="media"><span>Media &amp; Cards Studio</span></button>
         <button type="button" class="console-tab-btn" data-tab="access"><span>Vault Access</span></button>
         <button type="button" class="console-tab-btn" data-tab="coupons"><span>Promo Coupons</span></button>
         <button type="button" class="console-tab-btn" data-tab="reviews"><span>Reviews</span></button>
@@ -528,7 +630,13 @@
             <div class="c-field"><label>Version</label><input type="text" id="store-version" value="1.0" placeholder="1.0"/></div>
           </div>
           <div class="form-grid">
-            <div class="c-field"><label>Thumbnail URL / Drive Link</label><input type="text" id="store-thumbnail" placeholder="/assets/images/store/... or https://..."/></div>
+            <div class="c-field">
+              <label>Thumbnail URL / Drive Link</label>
+              <div style="display:flex;gap:0.45rem;">
+                <input type="text" id="store-thumbnail" placeholder="/assets/images/store/... or https://..."/>
+                <button type="button" class="btn btn-ghost btn-sm" id="store-crop-thumb-btn" style="white-space:nowrap;">Crop &amp; Upload</button>
+              </div>
+            </div>
             <div class="c-field"><label>Tech Stack (comma separated)</label><input type="text" id="store-tech" placeholder="python,flask,postgresql"/></div>
             <div class="c-field"><label>Source Code Link*</label><input type="url" id="store-source-link" required placeholder="https://github.com/... or Drive link"/></div>
             <div class="c-field"><label>Setup Guide Link</label><input type="url" id="store-guide-link" placeholder="https://docs.google.com/..."/></div>
@@ -539,6 +647,19 @@
                 <span style="text-transform:none;font-family:var(--font-body);font-size:0.9rem;color:var(--text);">Public in Store</span>
               </label>
             </div>
+          </div>
+          <div class="panel-card" style="padding:1rem;margin-bottom:1.15rem;background:var(--surface2);">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem;margin-bottom:0.75rem;">
+              <div>
+                <label style="font-family:var(--font-mono);font-size:0.68rem;text-transform:uppercase;color:var(--accent);letter-spacing:0.08em;">Product Gallery Slideshow (&lt; &gt; Images &amp; Videos)</label>
+                <div style="font-size:0.76rem;color:var(--muted);">Add extra cropped screenshots or product demo videos for the Storefront carousel.</div>
+              </div>
+              <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-ghost btn-sm" id="store-add-gallery-img">+ Crop &amp; Add Image</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="store-add-gallery-vid">+ Add Video / URL</button>
+              </div>
+            </div>
+            <div id="store-gallery-list" style="display:flex;gap:0.75rem;flex-wrap:wrap;"></div>
           </div>
           <div class="c-field" style="margin-bottom:1.15rem;">
             <label>Description</label>
@@ -592,6 +713,56 @@
           </thead>
           <tbody id="pricing-tbody"></tbody>
         </table>
+      </div>
+    </section>
+
+    <!-- 5B. HOMEPAGE MEDIA & CARDS STUDIO (MANAGER + ADMIN) -->
+    <section id="tab-media" class="console-section">
+      <!-- 1. HERO BACKGROUND SLIDESHOW -->
+      <div class="panel-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
+          <div>
+            <h3 style="margin:0;">Hero Background Slideshow (. . . . Dots + Image &amp; Video)</h3>
+            <p style="font-size:0.84rem;margin-top:0.25rem;">Manage background slides &amp; looping hero videos shown in the circular homepage slideshow.</p>
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="window.ConsoleApp.openCropStudio({ slotKey: 'hero_slide', aspect: 16/9, title: 'Add Hero Slide Image' })">+ Crop &amp; Add Image</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.openCropStudio({ slotKey: 'hero_slide', mode: 'url', title: 'Add Hero Video or Image URL' })">+ Add Video / URL</button>
+          </div>
+        </div>
+        <div class="media-thumb-grid" id="hero-media-grid"></div>
+      </div>
+
+      <!-- 2. STUDIO STANDARDS 01-05 MINI BOTTOM-RIGHT IMAGES -->
+      <div class="panel-card">
+        <h3 style="margin-bottom:0.35rem;">Studio Standards (01–05) Bottom-Right Mini Cards</h3>
+        <p style="font-size:0.84rem;margin-bottom:1.15rem;">Upload, crop, zoom in/out, and preview the small bottom-right image or video shown inside each of the 5 Studio Standards cards.</p>
+        <div class="std-admin-grid" id="standards-media-grid"></div>
+      </div>
+
+      <!-- 3. CORE SERVICES DYNAMIC CARDS & SLIDESHOWS -->
+      <div class="panel-card">
+        <h3 style="margin-bottom:0.35rem;" id="svc-card-form-title">Core Services ("What We Do") — Dynamic Cards &amp; Slideshows</h3>
+        <p style="font-size:0.84rem;margin-bottom:1.1rem;">Add or edit Core Service cards and attach multiple images &amp; videos with <code>&lt; &gt;</code> slideshow navigation.</p>
+        <form id="service-card-form" style="margin-bottom:1.5rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border);">
+          <input type="hidden" id="sc-id"/>
+          <div class="form-grid">
+            <div class="c-field"><label>Card Title*</label><input type="text" id="sc-title" required placeholder="e.g. Cybersecurity Services"/></div>
+            <div class="c-field"><label>Button Label</label><input type="text" id="sc-cta-label" value="Explore Service →" placeholder="Explore Service →"/></div>
+            <div class="c-field"><label>Button Link</label><input type="text" id="sc-cta-url" value="services.html" placeholder="services.html#cybersecurity"/></div>
+            <div class="c-field"><label>Sort Order</label><input type="number" id="sc-sort" value="0"/></div>
+          </div>
+          <div class="c-field" style="margin-bottom:0.9rem;">
+            <label>Card Description*</label>
+            <textarea id="sc-desc" rows="2" required placeholder="Brief explanation of this service..."></textarea>
+          </div>
+          <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
+            <button type="submit" class="btn btn-primary btn-sm" id="sc-submit-btn">Save Service Card</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="sc-cancel-btn" style="display:none;" onclick="window.ConsoleApp.resetServiceCardForm()">Cancel Edit</button>
+          </div>
+        </form>
+
+        <div id="service-cards-media-list" style="display:flex;flex-direction:column;gap:1.15rem;"></div>
       </div>
     </section>
 
@@ -652,7 +823,18 @@
             <div class="c-field"><label>Discount Value*</label><input type="number" step="0.01" id="cp-value" required placeholder="10"/></div>
             <div class="c-field"><label>Min Order (₹)</label><input type="number" step="0.01" id="cp-min" value="0"/></div>
             <div class="c-field"><label>Max Uses (0 = unlimited)</label><input type="number" id="cp-max" value="0"/></div>
-            <div class="c-field"><label>Expires At (Optional)</label><input type="date" id="cp-exp"/></div>
+            <div class="c-field"><label>Expires At (Countdown Timer)</label><input type="datetime-local" id="cp-exp"/></div>
+            <div class="c-field"><label>Showcase Headline (Optional)</label><input type="text" id="cp-title" maxlength="140" placeholder="e.g. Flash Studio Sale — Save Today"/></div>
+            <div class="c-field" style="justify-content:flex-end;">
+              <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;padding:0.65rem 0;">
+                <input type="checkbox" id="cp-featured" checked style="width:18px;height:18px;accent-color:var(--accent);"/>
+                <span style="text-transform:none;font-family:var(--font-body);font-size:0.9rem;color:var(--text);">Show on Homepage Countdown Banner</span>
+              </label>
+            </div>
+          </div>
+          <div class="c-field" style="margin-bottom:1.15rem;">
+            <label>Attraction Message (Shown on Homepage Promo Banner)</label>
+            <textarea id="cp-message" rows="2" maxlength="500" placeholder="e.g. Grab instant savings on production source kits and security toolkits before the timer runs out!"></textarea>
           </div>
           <button type="submit" class="btn btn-primary btn-sm">Save Promo Code</button>
         </form>
@@ -968,6 +1150,96 @@
         <button type="submit" class="btn btn-primary btn-sm">Record Sale</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- MODAL: INTERACTIVE CROP, ZOOM & VIDEO MEDIA STUDIO -->
+<div class="vr-modal-backdrop" id="media-crop-modal">
+  <div class="vr-modal-box" style="max-width:860px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:1rem;">
+      <div>
+        <h3 style="margin:0;" id="crop-modal-title">Upload, Crop &amp; Zoom Media</h3>
+        <p style="font-size:0.82rem;margin:0.2rem 0 0;" id="crop-modal-subtitle">Frame your image with pan + zoom, or attach a video/image URL with live preview.</p>
+      </div>
+      <div class="segmented-control" id="crop-mode-tabs">
+        <button type="button" class="seg-btn active" data-cmode="crop">Crop Image</button>
+        <button type="button" class="seg-btn" data-cmode="url">Video / Image URL</button>
+      </div>
+    </div>
+
+    <div id="crop-panel-upload">
+      <div class="crop-studio-grid">
+        <div>
+          <div style="display:flex;gap:0.65rem;align-items:center;flex-wrap:wrap;margin-bottom:0.75rem;">
+            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+              Choose Image File
+              <input type="file" id="crop-file-input" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none;"/>
+            </label>
+            <select id="crop-aspect-select" class="c-inline-input" style="width:auto;padding:0.42rem 0.7rem;font-size:0.8rem;">
+              <option value="1.6">16:10 (Cards / Store)</option>
+              <option value="1.7778">16:9 (Hero / Widescreen)</option>
+              <option value="1.3333">4:3 (Classic)</option>
+              <option value="1">1:1 (Square)</option>
+            </select>
+            <span style="font-size:0.75rem;color:var(--muted);">Drag inside canvas to reposition</span>
+          </div>
+
+          <div class="crop-canvas-stage" id="crop-canvas-stage">
+            <canvas id="crop-canvas" width="640" height="400"></canvas>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:0.65rem;margin-top:0.8rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost btn-sm" id="crop-zoom-out">− Zoom Out</button>
+            <input type="range" id="crop-zoom-range" min="1" max="3" step="0.02" value="1" style="flex:1;min-width:130px;accent-color:var(--accent);"/>
+            <button type="button" class="btn btn-ghost btn-sm" id="crop-zoom-in">+ Zoom In</button>
+            <span class="mono" id="crop-zoom-val" style="font-size:0.78rem;color:var(--accent);min-width:44px;text-align:right;">1.00x</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="crop-reset-btn">Reset</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="c-field" style="margin-bottom:0.85rem;">
+            <label>Live Card Output Preview</label>
+            <div class="crop-preview-box">
+              <img id="crop-live-output" alt="Cropped Preview"/>
+            </div>
+          </div>
+          <div class="c-field" style="margin-bottom:0.85rem;">
+            <label>Title / Alt Label (Optional)</label>
+            <input type="text" id="crop-media-title" placeholder="e.g. Security Lab Preview"/>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="crop-panel-url" style="display:none;">
+      <div class="form-grid">
+        <div class="c-field">
+          <label>Media Type</label>
+          <select id="url-media-type">
+            <option value="video">Video (.mp4 / YouTube / Drive)</option>
+            <option value="image">Image (HTTPS / Drive / /assets/)</option>
+          </select>
+        </div>
+        <div class="c-field">
+          <label>Title / Label (Optional)</label>
+          <input type="text" id="url-media-title" placeholder="e.g. Product Demo Reel"/>
+        </div>
+      </div>
+      <div class="c-field" style="margin-bottom:0.85rem;">
+        <label>Media URL*</label>
+        <input type="text" id="url-media-input" placeholder="https://youtube.com/watch?v=... or https://.../demo.mp4 or https://..."/>
+      </div>
+      <div class="c-field" style="margin-bottom:0.85rem;">
+        <label>Live URL Preview</label>
+        <div class="crop-preview-box" id="url-live-preview" style="display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:0.82rem;">Enter a valid URL above to preview</div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;gap:0.65rem;margin-top:1.15rem;border-top:1px solid var(--border);padding-top:1rem;">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('media-crop-modal').classList.remove('open')">Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" id="crop-save-btn">Save Media</button>
+    </div>
   </div>
 </div>
 

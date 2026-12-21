@@ -255,6 +255,24 @@ DEFAULT_STORE_SEED = [
     ("Face Attendance Pro", "Facial recognition attendance system with automated PDF reports.", 1299, 899, "/assets/images/store/attendance.png", "python,opencv,user,database,pdf", "project", "https://github.com/veera-crt/V-ROYALS-STUDIO", True, "https://github.com/veera-crt/V-ROYALS-STUDIO/blob/main/README.md", "Vision AI"),
 ]
 
+DEFAULT_SERVICE_CARDS_SEED = [
+    ("cybersecurity", "Cybersecurity Services", "Website testing, vulnerability scanning, penetration testing, and bug fixing with actionable security dossiers.", "Explore Service →", "services.html#cybersecurity", "Security", 1),
+    ("web", "Web Development", "Fast, responsive web applications and SaaS platforms. Custom dashboards, billing flows, and secure full-stack APIs.", "Explore Service →", "services.html#web", "Web Stack", 2),
+    ("project", "Project Development", "End-to-end custom software builds, database scaling, requirements architecture, and automated production deployment.", "Explore Service →", "services.html#project", "Full Build", 3),
+]
+
+DEFAULT_MEDIA_SEED = [
+    ("hero_slide", 0, "image", "Cyber Operations Hero 1", "/assets/images/hero_bg.png", 1),
+    ("hero_slide", 0, "image", "Engineering Lab Hero 2", "/assets/images/hero_bg_2.jpg", 2),
+    ("hero_slide", 0, "image", "Security Architecture Hero 3", "/assets/images/hero_bg_3.jpg", 3),
+    ("hero_slide", 0, "image", "Terminal Studio Hero 4", "/assets/images/hero_bg.jpg", 4),
+    ("standard_01", 0, "image", "OWASP Security Audits", "/assets/images/work_security_audit.png", 1),
+    ("standard_02", 0, "image", "Instant Vault Delivery", "/assets/images/work_saas.png", 1),
+    ("standard_03", 0, "image", "Multi-Device Precision", "/assets/images/service_web.png", 1),
+    ("standard_04", 0, "image", "PostgreSQL Architecture", "/assets/images/service_project_dev.png", 1),
+    ("standard_05", 0, "image", "Direct Engineering SLA", "/assets/images/work_commercial.png", 1),
+]
+
 
 DDL_MIGRATION_SQL = """
 CREATE TABLE IF NOT EXISTS users (
@@ -317,6 +335,7 @@ CREATE TABLE IF NOT EXISTS store_products (
     guide_link TEXT,
     badge_text VARCHAR(60),
     demo_url TEXT,
+    gallery_json TEXT,
     version VARCHAR(40) DEFAULT '1.0',
     downloads_count INTEGER DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -328,6 +347,7 @@ ALTER TABLE store_products
     ADD COLUMN IF NOT EXISTS guide_link TEXT,
     ADD COLUMN IF NOT EXISTS badge_text VARCHAR(60),
     ADD COLUMN IF NOT EXISTS demo_url TEXT,
+    ADD COLUMN IF NOT EXISTS gallery_json TEXT,
     ADD COLUMN IF NOT EXISTS version VARCHAR(40) DEFAULT '1.0',
     ADD COLUMN IF NOT EXISTS downloads_count INTEGER DEFAULT 0,
     ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
@@ -429,6 +449,44 @@ CREATE TABLE IF NOT EXISTS coupons (
     max_uses INTEGER DEFAULT 0,
     used_count INTEGER DEFAULT 0,
     expires_at TIMESTAMP,
+    promo_title VARCHAR(140),
+    promo_message TEXT,
+    is_featured BOOLEAN DEFAULT TRUE,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+ALTER TABLE coupons
+    ADD COLUMN IF NOT EXISTS promo_title VARCHAR(140),
+    ADD COLUMN IF NOT EXISTS promo_message TEXT,
+    ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT TRUE;
+
+CREATE TABLE IF NOT EXISTS service_cards (
+    id SERIAL PRIMARY KEY,
+    slug VARCHAR(60) UNIQUE NOT NULL,
+    title VARCHAR(140) NOT NULL,
+    description TEXT NOT NULL,
+    cta_label VARCHAR(60) DEFAULT 'Explore Service →',
+    cta_url VARCHAR(255) DEFAULT 'services.html',
+    badge_text VARCHAR(60),
+    sort_order INTEGER DEFAULT 0,
+    is_active BOOLEAN DEFAULT TRUE,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS media_assets (
+    id SERIAL PRIMARY KEY,
+    slot_key VARCHAR(80) NOT NULL,
+    ref_id INTEGER NOT NULL DEFAULT 0,
+    media_type VARCHAR(16) NOT NULL DEFAULT 'image',
+    title VARCHAR(140),
+    url TEXT,
+    data_blob TEXT,
+    mime_type VARCHAR(60),
+    zoom_scale DECIMAL(5, 2) DEFAULT 1.0,
+    crop_x DECIMAL(5, 2) DEFAULT 50.0,
+    crop_y DECIMAL(5, 2) DEFAULT 50.0,
+    sort_order INTEGER DEFAULT 0,
     is_active BOOLEAN DEFAULT TRUE,
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -501,6 +559,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC)
 CREATE INDEX IF NOT EXISTS idx_email_logs_created ON email_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_email_campaigns_created ON email_campaigns(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_users_subscribed_active ON users(is_active, email_subscribed);
+CREATE INDEX IF NOT EXISTS idx_media_slot_ref ON media_assets(slot_key, ref_id, sort_order);
 """
 
 
@@ -517,8 +576,12 @@ def ensure_database_schema(seed_defaults=False):
                 cur.execute(
                     "SELECT to_regclass('public.password_reset_tokens') IS NOT NULL "
                     "AND to_regclass('public.email_campaigns') IS NOT NULL "
+                    "AND to_regclass('public.media_assets') IS NOT NULL "
+                    "AND to_regclass('public.service_cards') IS NOT NULL "
                     "AND to_regclass('public.site_configs') IS NOT NULL "
                     "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='email_subscribed') "
+                    "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='store_products' AND column_name='gallery_json') "
+                    "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='coupons' AND column_name='promo_message') "
                     "AND EXISTS(SELECT 1 FROM site_configs LIMIT 1)"
                 )
                 row = cur.fetchone()
@@ -535,6 +598,32 @@ def ensure_database_schema(seed_defaults=False):
                 """,
                 DEFAULT_SITE_CONFIGS,
             )
+
+            # Ensure initial showcase service cards and default media slots exist once on migration
+            cur.execute("SELECT COUNT(*) FROM service_cards")
+            svc_cnt = (cur.fetchone() or [0])[0]
+            if not svc_cnt:
+                execute_values(
+                    cur,
+                    """
+                    INSERT INTO service_cards (slug, title, description, cta_label, cta_url, badge_text, sort_order)
+                    VALUES %s
+                    ON CONFLICT (slug) DO NOTHING
+                    """,
+                    DEFAULT_SERVICE_CARDS_SEED,
+                )
+
+            cur.execute("SELECT COUNT(*) FROM media_assets WHERE slot_key IN ('hero_slide', 'standard_01', 'standard_02', 'standard_03', 'standard_04', 'standard_05')")
+            media_cnt = (cur.fetchone() or [0])[0]
+            if not media_cnt:
+                execute_values(
+                    cur,
+                    """
+                    INSERT INTO media_assets (slot_key, ref_id, media_type, title, url, sort_order)
+                    VALUES %s
+                    """,
+                    DEFAULT_MEDIA_SEED,
+                )
 
             if seed_defaults:
                 execute_values(

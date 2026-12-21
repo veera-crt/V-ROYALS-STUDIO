@@ -26,7 +26,7 @@
       min-height: 92svh;
       display: flex;
       align-items: center;
-      padding: 118px 0 68px;
+      padding: 118px 0 84px;
       position: relative;
       overflow: hidden;
       background: var(--bg);
@@ -50,9 +50,20 @@
       width: 20%;
       height: 100%;
       flex-shrink: 0;
+      position: relative;
+      overflow: hidden;
       background-size: cover;
       background-position: center;
       background-repeat: no-repeat;
+    }
+    .hero-bg-slide img,
+    .hero-bg-slide video,
+    .hero-bg-slide iframe {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border: none;
+      display: block;
     }
     .hero-bg-scrim {
       position: absolute;
@@ -346,7 +357,7 @@
       .yt-section { grid-template-columns: 1fr; gap: 2.5rem; }
     }
     @media (max-width: 768px) {
-      .hero { padding: 98px 0 54px; }
+      .hero { padding: 98px 0 78px; }
       .cap-span-6, .cap-span-4 { grid-column: span 12; }
       .services-grid, .store-grid, .est-option-list { grid-template-columns: 1fr; }
     }
@@ -415,6 +426,12 @@
     </div>
   </div>
   <div class="hero-bg-scrim" aria-hidden="true"></div>
+  <div class="hero-dots-nav" id="hero-dots-nav" role="tablist" aria-label="Hero background slides">
+    <button type="button" class="hero-dot active" data-slide="0" aria-label="Slide 1"></button>
+    <button type="button" class="hero-dot" data-slide="1" aria-label="Slide 2"></button>
+    <button type="button" class="hero-dot" data-slide="2" aria-label="Slide 3"></button>
+    <button type="button" class="hero-dot" data-slide="3" aria-label="Slide 4"></button>
+  </div>
   <div class="container hero-grid">
     <div class="hero-left reveal">
       <div class="hero-top-pills">
@@ -493,59 +510,94 @@
     <p class="section-desc reveal">Every build, security audit, and source code kit follows strict engineering standards from day one.</p>
 
     <div class="cap-grid">
-      <div class="v-card cap-span-6 reveal">
-        <div class="cap-header-row">
-          <span class="cap-num">01 / SECURITY</span>
-          <span class="cap-pill">OWASP TOP 10</span>
+      <div class="v-card cap-span-6 cap-card-flex reveal">
+        <div>
+          <div class="cap-header-row">
+            <span class="cap-num">01 / SECURITY</span>
+            <span class="cap-pill">OWASP TOP 10</span>
+          </div>
+          <h3>Security-First Architecture</h3>
+          <p style="margin-top:0.6rem;">Full-stack penetration testing, SQLi/XSS hardening, strict RBAC access controls, and CSRF-verified API endpoints baked directly into every deployment.</p>
         </div>
-        <h3>Security-First Architecture</h3>
-        <p style="margin-top:0.6rem;">Full-stack penetration testing, SQLi/XSS hardening, strict RBAC access controls, and CSRF-verified API endpoints baked directly into every deployment.</p>
-        <ul class="cap-points">
-          <li>Vulnerability Scanning</li>
-          <li>PoC Audit Reports</li>
-          <li>Auth &amp; Session Hardening</li>
-        </ul>
+        <div class="cap-footer-row">
+          <ul class="cap-points" style="margin-top:0;">
+            <li>Vulnerability Scanning</li>
+            <li>PoC Audit Reports</li>
+            <li>Auth &amp; Session Hardening</li>
+          </ul>
+          <div class="cap-mini-card" data-standard-slot="standard_01">
+            <img src="assets/images/work_security_audit.png" alt="OWASP Security Audits" loading="lazy"/>
+          </div>
+        </div>
       </div>
 
-      <div class="v-card cap-span-6 reveal">
-        <div class="cap-header-row">
-          <span class="cap-num">02 / DELIVERY</span>
-          <span class="cap-pill">INSTANT UNLOCK</span>
+      <div class="v-card cap-span-6 cap-card-flex reveal">
+        <div>
+          <div class="cap-header-row">
+            <span class="cap-num">02 / DELIVERY</span>
+            <span class="cap-pill">INSTANT UNLOCK</span>
+          </div>
+          <h3>Automated Client Vault</h3>
+          <p style="margin-top:0.6rem;">Verified checkout unlocks repositories, setup guides, and itemized email invoices automatically inside your authenticated Client Vault.</p>
         </div>
-        <h3>Automated Client Vault</h3>
-        <p style="margin-top:0.6rem;">Verified checkout unlocks repositories, setup guides, and itemized email invoices automatically inside your authenticated Client Vault.</p>
-        <ul class="cap-points">
-          <li>Razorpay Verified</li>
-          <li>Auto Email Invoices</li>
-          <li>Lifetime Code Updates</li>
-        </ul>
+        <div class="cap-footer-row">
+          <ul class="cap-points" style="margin-top:0;">
+            <li>Razorpay Verified</li>
+            <li>Auto Email Invoices</li>
+            <li>Lifetime Code Updates</li>
+          </ul>
+          <div class="cap-mini-card" data-standard-slot="standard_02">
+            <img src="assets/images/work_saas.png" alt="Instant Vault Delivery" loading="lazy"/>
+          </div>
+        </div>
       </div>
 
-      <div class="v-card cap-span-4 reveal">
-        <div class="cap-header-row">
-          <span class="cap-num">03 / FRONTEND</span>
-          <span class="cap-pill">RESPONSIVE</span>
+      <div class="v-card cap-span-4 cap-card-flex reveal">
+        <div>
+          <div class="cap-header-row">
+            <span class="cap-num">03 / FRONTEND</span>
+            <span class="cap-pill">RESPONSIVE</span>
+          </div>
+          <h4>Multi-Device Precision</h4>
+          <p style="margin-top:0.5rem;font-size:0.9rem;">Adaptive grid architecture calibrated cleanly across mobile phones, tablets, laptops, and ultrawide displays.</p>
         </div>
-        <h4>Multi-Device Precision</h4>
-        <p style="margin-top:0.5rem;font-size:0.9rem;">Adaptive grid architecture calibrated cleanly across mobile phones, tablets, laptops, and ultrawide displays.</p>
+        <div class="cap-footer-row">
+          <div class="cap-mini-card" data-standard-slot="standard_03">
+            <img src="assets/images/service_web.png" alt="Multi-Device Precision" loading="lazy"/>
+          </div>
+        </div>
       </div>
 
-      <div class="v-card cap-span-4 reveal">
-        <div class="cap-header-row">
-          <span class="cap-num">04 / BACKEND</span>
-          <span class="cap-pill">POSTGRESQL</span>
+      <div class="v-card cap-span-4 cap-card-flex reveal">
+        <div>
+          <div class="cap-header-row">
+            <span class="cap-num">04 / BACKEND</span>
+            <span class="cap-pill">POSTGRESQL</span>
+          </div>
+          <h4>Scalable Data Systems</h4>
+          <p style="margin-top:0.5rem;font-size:0.9rem;">Pooled PostgreSQL schemas, strict input validation, server-side order verification, and clean REST APIs.</p>
         </div>
-        <h4>Scalable Data Systems</h4>
-        <p style="margin-top:0.5rem;font-size:0.9rem;">Pooled PostgreSQL schemas, strict input validation, server-side order verification, and clean REST APIs.</p>
+        <div class="cap-footer-row">
+          <div class="cap-mini-card" data-standard-slot="standard_04">
+            <img src="assets/images/service_project_dev.png" alt="PostgreSQL Architecture" loading="lazy"/>
+          </div>
+        </div>
       </div>
 
-      <div class="v-card cap-span-4 reveal">
-        <div class="cap-header-row">
-          <span class="cap-num">05 / SUPPORT</span>
-          <span class="cap-pill">24H SLA</span>
+      <div class="v-card cap-span-4 cap-card-flex reveal">
+        <div>
+          <div class="cap-header-row">
+            <span class="cap-num">05 / SUPPORT</span>
+            <span class="cap-pill">24H SLA</span>
+          </div>
+          <h4>Direct Engineering Support</h4>
+          <p style="margin-top:0.5rem;font-size:0.9rem;">Work directly with the engineer scoping, building, and auditing your product — clear reports and fast turnarounds.</p>
         </div>
-        <h4>Direct Engineering Support</h4>
-        <p style="margin-top:0.5rem;font-size:0.9rem;">Work directly with the engineer scoping, building, and auditing your product — clear reports and fast turnarounds.</p>
+        <div class="cap-footer-row">
+          <div class="cap-mini-card" data-standard-slot="standard_05">
+            <img src="assets/images/work_commercial.png" alt="Direct Engineering SLA" loading="lazy"/>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -563,7 +615,7 @@
       <a href="services.html" class="btn btn-ghost btn-sm reveal">Compare All Packages →</a>
     </div>
 
-    <div class="services-grid">
+    <div class="services-grid" id="index-services-grid">
       <div class="v-card service-bento-card reveal">
         <div class="service-card-img">
           <img src="assets/images/service_cybersecurity.png" alt="Cybersecurity Services" loading="lazy"/>
@@ -691,12 +743,14 @@
   </div>
 </section>
 
-<!-- ── STORE PREVIEW ── -->
+<!-- ── STORE PREVIEW + PROMO COUNTDOWN SPOTLIGHT ── -->
 <section id="store" style="background:var(--surface);border-top:1px solid var(--border);">
   <div class="container">
+    <div id="promo-showcase-wrap" style="display:none;"></div>
+
     <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:2.5rem;flex-wrap:wrap;gap:1rem;">
       <div>
-        <div class="section-label reveal">Digital Products</div>
+        <div class="section-label reveal">Digital Products · Best Sellers</div>
         <h2 class="reveal" style="margin-bottom:0;">Project Vault Store</h2>
       </div>
       <a href="projects.html" class="btn btn-ghost btn-sm reveal">Browse Full Store →</a>
@@ -857,32 +911,257 @@
     document.getElementById('est-priority')?.addEventListener('change', updateEstimate);
     document.getElementById('est-retainer')?.addEventListener('change', updateEstimate);
 
-    // Hero Background Right-to-Left Circular Slideshow (every 2 seconds)
+    // Hero Background Circular Slideshow + . . . . Dots Navigator + Video Support
+    let heroSlides = [
+      { media_type: 'image', url: 'assets/images/hero_bg.png', title: 'Studio Hero 1' },
+      { media_type: 'image', url: 'assets/images/hero_bg_2.jpg', title: 'Studio Hero 2' },
+      { media_type: 'image', url: 'assets/images/hero_bg_3.jpg', title: 'Studio Hero 3' },
+      { media_type: 'image', url: 'assets/images/hero_bg.jpg', title: 'Studio Hero 4' },
+    ];
+    let heroIdx = 0;
+    let heroTimer = null;
+
+    function renderHeroSlidesTrack(slides) {
+      const track = document.getElementById('hero-bg-track');
+      const dotsWrap = document.getElementById('hero-dots-nav');
+      if (!track || !slides.length) return;
+
+      heroSlides = slides;
+      const n = heroSlides.length;
+      const totalWithClone = n > 1 ? n + 1 : 1;
+      track.style.width = `${totalWithClone * 100}%`;
+      track.style.transition = 'none';
+      track.style.transform = 'translateX(0%)';
+      heroIdx = 0;
+
+      const listWithClone = n > 1 ? [...heroSlides, heroSlides[0]] : heroSlides;
+      track.innerHTML = listWithClone.map(s => `
+        <div class="hero-bg-slide" style="width:${100 / totalWithClone}%;">
+          ${window.VRoyals.buildMediaElementHtml(s, { autoplayBg: true, alt: s.title })}
+        </div>
+      `).join('');
+
+      if (dotsWrap) {
+        dotsWrap.style.display = n > 1 ? 'flex' : 'none';
+        dotsWrap.innerHTML = heroSlides.map((_, i) => `
+          <button type="button" class="hero-dot ${i === 0 ? 'active' : ''}" data-slide="${i}" aria-label="Slide ${i + 1}"></button>
+        `).join('');
+        dotsWrap.querySelectorAll('.hero-dot').forEach(btn => {
+          btn.addEventListener('click', () => {
+            goToHeroSlide(Number(btn.dataset.slide || 0));
+            restartHeroTimer();
+          });
+        });
+      }
+      restartHeroTimer();
+    }
+
+    function updateHeroDots(activeIdx) {
+      const n = heroSlides.length;
+      const norm = ((activeIdx % n) + n) % n;
+      document.querySelectorAll('#hero-dots-nav .hero-dot').forEach((d, i) => {
+        d.classList.toggle('active', i === norm);
+      });
+    }
+
+    function goToHeroSlide(targetIdx) {
+      const track = document.getElementById('hero-bg-track');
+      const n = heroSlides.length;
+      if (!track || n <= 1) return;
+      heroIdx = targetIdx;
+      track.style.transition = 'transform 0.75s cubic-bezier(0.22, 1, 0.36, 1)';
+      track.style.transform = `translateX(-${heroIdx * (100 / (n + 1))}%)`;
+      updateHeroDots(heroIdx);
+
+      if (heroIdx >= n) {
+        setTimeout(() => {
+          track.style.transition = 'none';
+          heroIdx = 0;
+          track.style.transform = 'translateX(0%)';
+          updateHeroDots(0);
+        }, 760);
+      }
+    }
+
+    function restartHeroTimer() {
+      if (heroTimer) clearInterval(heroTimer);
+      if (heroSlides.length <= 1) return;
+      heroTimer = setInterval(() => {
+        if (document.hidden) return;
+        goToHeroSlide(heroIdx + 1);
+      }, 2000);
+    }
+
     function initHeroSlideshow() {
       const track = document.getElementById('hero-bg-track');
       if (!track) return;
-      const totalSlides = 4; // 4 real slides + 1 clone at index 4
-      let idx = 0;
+      document.querySelectorAll('#hero-dots-nav .hero-dot').forEach(btn => {
+        btn.addEventListener('click', () => {
+          goToHeroSlide(Number(btn.dataset.slide || 0));
+          restartHeroTimer();
+        });
+      });
+      restartHeroTimer();
+    }
 
-      setInterval(() => {
-        if (document.hidden) return;
-        idx++;
-        track.style.transition = 'transform 0.75s cubic-bezier(0.22, 1, 0.36, 1)';
-        track.style.transform = `translateX(-${idx * 20}%)`;
+    // Dynamic Homepage Showcase: Hero Slides + Standards 01-05 + Core Services Slideshow + Promo Countdown
+    let promoCountdownTimer = null;
 
-        if (idx === totalSlides) {
-          setTimeout(() => {
-            track.style.transition = 'none';
-            idx = 0;
-            track.style.transform = 'translateX(0%)';
-          }, 760);
+    function formatCountdownParts(targetIso) {
+      const diffMs = new Date(targetIso).getTime() - Date.now();
+      if (diffMs <= 0) return null;
+      const totalSec = Math.floor(diffMs / 1000);
+      const d = Math.floor(totalSec / 86400);
+      const h = Math.floor((totalSec % 86400) / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      const pad = v => String(v).padStart(2, '0');
+      return { d: pad(d), h: pad(h), m: pad(m), s: pad(s) };
+    }
+
+    function renderPromoShowcase(promos) {
+      const wrap = document.getElementById('promo-showcase-wrap');
+      if (!wrap || !Array.isArray(promos) || !promos.length) {
+        if (wrap) wrap.style.display = 'none';
+        return;
+      }
+      const cfg = (window.VRoyals && window.VRoyals.getConfigs()) || {};
+      const cur = window.VRoyals.escapeHtml(cfg.currency_symbol || '₹');
+      const esc = window.VRoyals.escapeHtml;
+      const promo = promos[0];
+      const discText = promo.discount_type === 'percent'
+        ? `${Number(promo.discount_value).toFixed(0)}% OFF`
+        : `${cur}${Number(promo.discount_value).toFixed(0)} OFF`;
+      const headline = promo.promo_title || `Limited Store Offer — ${discText}`;
+      const msg = promo.promo_message || `Apply code ${promo.code} at checkout for instant savings on production source kits & security builds.`;
+
+      wrap.style.display = 'block';
+      wrap.innerHTML = `
+        <div class="promo-showcase-banner reveal visible">
+          <div>
+            <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;margin-bottom:0.65rem;">
+              <span class="badge badge-gold">LIMITED OFFER · ${esc(discText)}</span>
+              ${promo.min_order_amount > 0 ? `<span class="badge badge-muted">Min Order ${cur}${Number(promo.min_order_amount).toFixed(0)}</span>` : ''}
+            </div>
+            <h3 style="margin:0 0 0.45rem;font-size:clamp(1.25rem,2.4vw,1.7rem);">${esc(headline)}</h3>
+            <p style="font-size:0.92rem;color:#c7c7d1;margin:0;">${esc(msg)}</p>
+            <div class="promo-code-box">
+              <div>
+                <div style="font-size:0.65rem;font-family:var(--font-mono);color:var(--muted);text-transform:uppercase;letter-spacing:0.12em;">Use Code at Checkout</div>
+                <div class="promo-code-text">${esc(promo.code)}</div>
+              </div>
+              <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" id="promo-copy-btn">Copy Code</button>
+                <a href="projects.html" class="btn btn-ghost btn-sm">Shop Store →</a>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:0.75rem;">
+            <div class="mono" style="font-size:0.72rem;color:var(--accent);text-transform:uppercase;letter-spacing:0.12em;" id="promo-timer-caption">
+              ${promo.expires_at ? 'Offer Expires In' : 'Active Studio Offer'}
+            </div>
+            <div class="promo-countdown-row" id="promo-countdown-row"></div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('promo-copy-btn')?.addEventListener('click', async e => {
+        const btn = e.currentTarget;
+        try {
+          await navigator.clipboard.writeText(promo.code);
+        } catch (_) {}
+        btn.textContent = '✓ Copied';
+        window.VRoyals.showToast(`Promo code ${promo.code} copied!`, 'success');
+        setTimeout(() => { btn.textContent = 'Copy Code'; }, 2200);
+      });
+
+      const timerBox = document.getElementById('promo-countdown-row');
+      if (promoCountdownTimer) clearInterval(promoCountdownTimer);
+
+      function tick() {
+        if (!timerBox) return;
+        if (!promo.expires_at) {
+          timerBox.innerHTML = `<span class="badge badge-green" style="font-size:0.82rem;padding:0.45rem 0.9rem;">● ACTIVE NOW · INSTANT VAULT DISCOUNT</span>`;
+          return;
         }
-      }, 2000);
+        const parts = formatCountdownParts(promo.expires_at);
+        if (!parts) {
+          clearInterval(promoCountdownTimer);
+          wrap.style.display = 'none';
+          return;
+        }
+        timerBox.innerHTML = `
+          <div class="promo-time-unit"><span class="promo-time-val">${parts.d}</span><span class="promo-time-lbl">Days</span></div>
+          <div class="promo-time-unit"><span class="promo-time-val">${parts.h}</span><span class="promo-time-lbl">Hrs</span></div>
+          <div class="promo-time-unit"><span class="promo-time-val">${parts.m}</span><span class="promo-time-lbl">Min</span></div>
+          <div class="promo-time-unit"><span class="promo-time-val">${parts.s}</span><span class="promo-time-lbl">Sec</span></div>
+        `;
+      }
+      tick();
+      if (promo.expires_at) {
+        promoCountdownTimer = setInterval(tick, 1000);
+      }
+    }
+
+    async function initHomepageShowcase() {
+      try {
+        const resp = await fetch('/api/homepage-showcase');
+        if (!resp.ok) return;
+        const data = await resp.json();
+
+        // 1. Hero dynamic slides + dots (image & video support)
+        if (Array.isArray(data.hero_slides) && data.hero_slides.length) {
+          renderHeroSlidesTrack(data.hero_slides);
+        }
+
+        // 2. Studio Standards 01-05 bottom-right mini cards
+        if (data.standards) {
+          Object.entries(data.standards).forEach(([slotKey, item]) => {
+            const box = document.querySelector(`[data-standard-slot="${slotKey}"]`);
+            if (box && item && item.url) {
+              box.innerHTML = window.VRoyals.buildMediaElementHtml(item, { autoplayBg: true, alt: item.title });
+            }
+          });
+        }
+
+        // 3. Core Services dynamic cards + multi-image/video < > slideshows
+        const svcGrid = document.getElementById('index-services-grid');
+        if (svcGrid && Array.isArray(data.services) && data.services.length) {
+          svcGrid.innerHTML = '';
+          data.services.forEach(s => {
+            const card = document.createElement('div');
+            card.className = 'v-card service-bento-card reveal visible';
+            const mediaWrap = document.createElement('div');
+            mediaWrap.className = 'service-card-img';
+            const slides = Array.isArray(s.slides) && s.slides.length
+              ? s.slides
+              : [{ media_type: 'image', url: 'assets/images/service_cybersecurity.png', title: s.title }];
+            window.VRoyals.mountMediaCarousel(mediaWrap, slides, { alt: s.title });
+
+            const bodyDiv = document.createElement('div');
+            bodyDiv.style.cssText = 'display:flex;flex-direction:column;flex:1;';
+            bodyDiv.innerHTML = `
+              <h3 style="margin-top:1.35rem;">${window.VRoyals.escapeHtml(s.title)}</h3>
+              <p>${window.VRoyals.escapeHtml(s.description)}</p>
+              <div style="margin-top:1.35rem;">
+                <a href="${window.VRoyals.escapeHtml(s.cta_url || 'services.html')}" class="btn btn-ghost btn-sm">${window.VRoyals.escapeHtml(s.cta_label || 'Explore Service →')}</a>
+              </div>
+            `;
+            card.appendChild(mediaWrap);
+            card.appendChild(bodyDiv);
+            svcGrid.appendChild(card);
+          });
+        }
+
+        // 4. Promo Code Showcase + Countdown + Admin Attraction Copy
+        renderPromoShowcase(data.promos || []);
+      } catch (e) {}
     }
 
     window.addEventListener('DOMContentLoaded', () => {
       initEstimator();
       initHeroSlideshow();
+      initHomepageShowcase();
     });
   })();
 </script>

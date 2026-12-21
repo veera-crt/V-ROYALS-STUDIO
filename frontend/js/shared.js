@@ -888,16 +888,120 @@
     } catch (e) {}
   }
 
-  // ── Homepage Store Preview ──
+  // ── Media & Video Parsing + Interactive Carousel Helper ──
+  function parseVideoEmbed(url) {
+    if (!url || typeof url !== 'string') return null;
+    const u = url.trim();
+    const ytMatch = u.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,15})/);
+    if (ytMatch && ytMatch[1]) {
+      return { kind: 'youtube', id: ytMatch[1] };
+    }
+    const driveMatch = u.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/);
+    if (driveMatch && driveMatch[1]) {
+      return { kind: 'drive', id: driveMatch[1] };
+    }
+    return { kind: 'video', url: safeUrl(u, '') };
+  }
+
+  function buildMediaElementHtml(item, opts = {}) {
+    const mtype = item && item.media_type === 'video' ? 'video' : 'image';
+    const rawUrl = (item && item.url) || '';
+    const alt = escapeHtml((item && item.title) || opts.alt || 'Studio Showcase');
+    const zoom = Number((item && item.zoom_scale) || 1.0);
+    const cx = Number((item && item.crop_x !== undefined && item.crop_x !== null) ? item.crop_x : 50);
+    const cy = Number((item && item.crop_y !== undefined && item.crop_y !== null) ? item.crop_y : 50);
+    const imgStyle = `object-fit:cover;object-position:${cx}% ${cy}%;${zoom > 1.01 ? `transform:scale(${zoom});transform-origin:${cx}% ${cy}%;` : ''}`;
+
+    if (mtype === 'video') {
+      const parsed = parseVideoEmbed(rawUrl);
+      if (parsed && parsed.kind === 'youtube') {
+        const vid = encodeURIComponent(parsed.id);
+        const autoParams = opts.autoplayBg
+          ? `autoplay=1&mute=1&loop=1&playlist=${vid}&controls=0&playsinline=1&modestbranding=1`
+          : `rel=0&modestbranding=1&playsinline=1`;
+        return `<iframe src="https://www.youtube.com/embed/${vid}?${autoParams}" title="${alt}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy" style="width:100%;height:100%;border:none;${opts.autoplayBg ? 'pointer-events:none;transform:scale(1.18);' : ''}"></iframe>`;
+      }
+      if (parsed && parsed.kind === 'drive') {
+        return `<iframe src="https://drive.google.com/file/d/${encodeURIComponent(parsed.id)}/preview" title="${alt}" allow="autoplay" loading="lazy" style="width:100%;height:100%;border:none;"></iframe>`;
+      }
+      const vUrl = escapeHtml(safeUrl(rawUrl, ''));
+      const attrs = opts.autoplayBg
+        ? 'autoplay muted loop playsinline'
+        : 'muted loop playsinline controls preload="metadata"';
+      return `<video src="${vUrl}" ${attrs} style="width:100%;height:100%;object-fit:cover;display:block;"></video>`;
+    }
+
+    return `<img src="${escapeHtml(safeUrl(rawUrl, ''))}" alt="${alt}" loading="lazy" style="${imgStyle}"/>`;
+  }
+
+  function mountMediaCarousel(container, slides, opts = {}) {
+    if (!container) return;
+    const validSlides = Array.isArray(slides) ? slides.filter(s => s && s.url) : [];
+    if (!validSlides.length) return;
+
+    const multi = validSlides.length > 1;
+    let idx = 0;
+
+    container.classList.add('vr-carousel');
+    container.innerHTML = `
+      <div class="vr-carousel-track">
+        ${validSlides.map(s => `
+          <div class="vr-carousel-slide">
+            ${buildMediaElementHtml(s, { alt: opts.alt || s.title })}
+            ${s.media_type === 'video' ? '<span class="vr-car-video-badge">▶ VIDEO</span>' : ''}
+          </div>
+        `).join('')}
+      </div>
+      ${multi ? `
+        <button type="button" class="vr-car-btn prev" aria-label="Previous slide">‹</button>
+        <button type="button" class="vr-car-btn next" aria-label="Next slide">›</button>
+        <span class="vr-car-counter">1 / ${validSlides.length}</span>
+      ` : ''}
+      ${opts.overlayHtml || ''}
+    `;
+
+    if (!multi) return;
+
+    const track = container.querySelector('.vr-carousel-track');
+    const counter = container.querySelector('.vr-car-counter');
+    const goTo = (nextIdx) => {
+      idx = ((nextIdx % validSlides.length) + validSlides.length) % validSlides.length;
+      if (track) track.style.transform = `translateX(-${idx * 100}%)`;
+      if (counter) counter.textContent = `${idx + 1} / ${validSlides.length}`;
+    };
+
+    container.querySelector('.vr-car-btn.prev')?.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      goTo(idx - 1);
+    });
+    container.querySelector('.vr-car-btn.next')?.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      goTo(idx + 1);
+    });
+
+    // Mobile swipe gesture
+    let touchX = null;
+    container.addEventListener('touchstart', e => { touchX = e.changedTouches[0]?.clientX ?? null; }, { passive: true });
+    container.addEventListener('touchend', e => {
+      if (touchX === null) return;
+      const dx = (e.changedTouches[0]?.clientX ?? touchX) - touchX;
+      touchX = null;
+      if (Math.abs(dx) > 36) goTo(dx < 0 ? idx + 1 : idx - 1);
+    }, { passive: true });
+  }
+
+  // ── Homepage Store Preview (Top-Sold + Multi-Media Carousel + Bold Discount Highlights) ──
   async function initStorePreview() {
     const grid = document.getElementById('index-store-grid');
     if (!grid) return;
 
     grid.innerHTML = '<div class="v-card" style="grid-column:1/-1;" id="idx-store-doll-slot"></div>';
-    renderMascotLoader(document.getElementById('idx-store-doll-slot'), 'Fetching Featured Kits...', 'Syncing live store catalog');
+    renderMascotLoader(document.getElementById('idx-store-doll-slot'), 'Fetching Top-Sold Kits...', 'Ranking best-selling projects & verified deals');
 
     try {
-      const resp = await fetch('/api/store');
+      const resp = await fetch('/api/store?sort=top');
       const products = await resp.json();
       if (!Array.isArray(products) || products.length === 0) {
         grid.innerHTML = '<div class="v-card" style="grid-column:1/-1;text-align:center;padding:2.5rem;"><p>New digital assets launching soon.</p></div>';
@@ -914,37 +1018,60 @@
         grid.style.gridTemplateColumns = '';
       }
 
+      const cur = escapeHtml(cachedConfigs.currency_symbol || '₹');
       products.slice(0, 3).forEach((p, idx) => {
         const card = document.createElement('div');
         card.className = 'v-card reveal visible';
         card.style.cssText = products.length === 1
           ? 'display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:2rem;align-items:center;'
           : 'display:flex;flex-direction:column;height:100%;';
-        if (idx === 1) card.style.borderColor = 'rgba(245,197,24,0.32)';
+        if (idx === 0 || p.is_top_sold) card.style.borderColor = 'rgba(245,197,24,0.45)';
 
-        const badge = p.badge_text || (idx === 1 ? 'Popular' : p.category.toUpperCase());
-        const thumbHtml = p.thumbnail
-          ? `<a href="project-details.html?id=${encodeURIComponent(p.id)}" class="service-card-img" style="${products.length === 1 ? 'margin-bottom:0;' : 'margin-bottom:1.25rem;'}display:block;"><img src="${escapeHtml(safeUrl(p.thumbnail))}" alt="${escapeHtml(p.title)}" loading="lazy"/></a>`
-          : '';
+        const gallery = (Array.isArray(p.gallery) && p.gallery.length)
+          ? p.gallery
+          : (p.thumbnail ? [{ media_type: 'image', url: p.thumbnail, title: p.title }] : []);
 
-        const bodyInner = `
-          <div style="display:flex;flex-direction:column;height:100%;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;gap:0.5rem;">
-              <span class="badge ${idx === 1 ? 'badge-gold' : 'badge-muted'}">${escapeHtml(badge)}</span>
-              ${p.discount_percent > 0 ? `<span class="badge badge-green">${Math.round(p.discount_percent)}% OFF</span>` : ''}
+        const discRounded = Math.round(Number(p.discount_percent || 0));
+        const savingsAmt = Math.max(0, Number(p.original_price || 0) - Number(p.sale_price || 0));
+        const topLabel = p.is_top_sold
+          ? `★ #1 TOP SOLD (${p.sales_count})`
+          : (idx === 0 ? '★ FEATURED TOP PICK' : (p.badge_text || (p.category || 'PROJECT').toUpperCase()));
+
+        const mediaBox = document.createElement('div');
+        mediaBox.className = 'store-media-frame';
+        mediaBox.style.marginBottom = products.length === 1 ? '0' : '1.25rem';
+
+        const overlayHtml = `
+          ${(p.is_top_sold || idx === 0) ? `<span class="store-top-badge">${escapeHtml(topLabel)}</span>` : ''}
+          ${discRounded > 0 ? `<span class="store-discount-ribbon">${discRounded}% OFF</span>` : ''}
+        `;
+        if (gallery.length) {
+          mountMediaCarousel(mediaBox, gallery, { alt: p.title, overlayHtml });
+        } else {
+          mediaBox.innerHTML = `<div style="height:200px;display:flex;align-items:center;justify-content:center;background:var(--surface2);border-radius:var(--radius-md);">${overlayHtml}<span class="mono" style="color:var(--muted);">No Preview</span></div>`;
+        }
+
+        const bodyWrap = document.createElement('div');
+        bodyWrap.style.cssText = 'display:flex;flex-direction:column;height:100%;';
+        bodyWrap.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;gap:0.5rem;flex-wrap:wrap;">
+            <span class="badge ${p.is_top_sold || idx === 0 ? 'badge-gold' : 'badge-muted'}">${escapeHtml(p.badge_text || (p.category || 'PROJECT').toUpperCase())}</span>
+            ${p.sales_count > 0 ? `<span class="mono" style="font-size:0.72rem;color:var(--accent);font-weight:700;">${p.sales_count} sold</span>` : ''}
+          </div>
+          <h4><a href="project-details.html?id=${encodeURIComponent(p.id)}" style="color:inherit;text-decoration:none;">${escapeHtml(p.title)}</a></h4>
+          <p class="line-clamp-3" style="font-size:0.9rem;margin-top:0.5rem;flex:1;">${escapeHtml(p.description)}</p>
+          <div class="store-card-footer" style="display:flex;justify-content:space-between;align-items:center;margin-top:1.5rem;padding-top:1.1rem;border-top:1px solid var(--border);gap:0.75rem;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:0.35rem;">
+              <span class="price-tag" style="font-size:1.35rem;">${cur}${Number(p.sale_price || 0).toFixed(0)}</span>
+              ${p.sale_price < p.original_price ? `<span style="text-decoration:line-through;color:var(--muted);font-size:0.84rem;">${cur}${Number(p.original_price).toFixed(0)}</span>` : ''}
+              ${discRounded > 0 ? `<span class="store-save-pill">SAVE ${discRounded}%${savingsAmt > 0 ? ` (${cur}${savingsAmt.toFixed(0)})` : ''}</span>` : ''}
             </div>
-            <h4>${escapeHtml(p.title)}</h4>
-            <p class="line-clamp-3" style="font-size:0.9rem;margin-top:0.5rem;flex:1;">${escapeHtml(p.description)}</p>
-            <div class="store-card-footer" style="display:flex;justify-content:space-between;align-items:center;margin-top:1.5rem;padding-top:1.1rem;border-top:1px solid var(--border);">
-              <div>
-                <span class="price-tag">${escapeHtml(cachedConfigs.currency_symbol || '₹')}${Number(p.sale_price || 0).toFixed(0)}</span>
-                ${p.sale_price < p.original_price ? `<span style="text-decoration:line-through;color:var(--muted);font-size:0.78rem;margin-left:0.4rem;">${escapeHtml(cachedConfigs.currency_symbol || '₹')}${Number(p.original_price).toFixed(0)}</span>` : ''}
-              </div>
-              <a href="project-details.html?id=${encodeURIComponent(p.id)}" class="btn ${idx === 1 || products.length === 1 ? 'btn-primary' : 'btn-ghost'} btn-sm">Inspect →</a>
-            </div>
-          </div>`;
+            <a href="project-details.html?id=${encodeURIComponent(p.id)}" class="btn ${p.is_top_sold || idx === 0 || products.length === 1 ? 'btn-primary' : 'btn-ghost'} btn-sm">Inspect →</a>
+          </div>
+        `;
 
-        card.innerHTML = `${thumbHtml}${bodyInner}`;
+        card.appendChild(mediaBox);
+        card.appendChild(bodyWrap);
         grid.appendChild(card);
       });
     } catch (e) {}
@@ -960,6 +1087,8 @@
     getDollSvgMarkup,
     openCommandPalette,
     closeCommandPalette,
+    buildMediaElementHtml,
+    mountMediaCarousel,
     getConfigs: () => cachedConfigs,
     getCurrentUser: () => currentUser,
     getCsrfToken: () => csrfToken,

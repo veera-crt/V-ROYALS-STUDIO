@@ -1,7 +1,9 @@
+import base64
 import csv
 import hashlib
 import hmac
 import io
+import json
 import os
 import random
 import re
@@ -72,8 +74,10 @@ from backend.security import (
     is_valid_email,
     log_audit,
     mask_email,
+    normalize_media_url,
     sanitize_csv_cell,
     validate_category,
+    validate_data_image_uri,
     validate_inquiry_status,
     validate_order_status,
     validate_password,
@@ -256,7 +260,7 @@ def set_security_headers(response):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
 
-    if request.path.startswith("/api/") or request.path.endswith(".html") or request.path in ("/", "/admin", "/manager", "/my-reels", "/unsubscribe"):
+    if (request.path.startswith("/api/") and not request.path.startswith("/api/media/")) or request.path.endswith(".html") or request.path in ("/", "/admin", "/manager", "/my-reels", "/unsubscribe"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
 
     csp_directives = [
@@ -268,7 +272,8 @@ def set_security_headers(response):
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
-        "frame-src 'self' https://www.youtube.com https://accounts.google.com https://api.razorpay.com",
+        "media-src 'self' data: blob: https:",
+        "frame-src 'self' https://www.youtube.com https://drive.google.com https://accounts.google.com https://api.razorpay.com",
         "connect-src 'self' https://www.googleapis.com https://api.razorpay.com",
     ]
     response.headers["Content-Security-Policy"] = "; ".join(csp_directives)
@@ -996,10 +1001,57 @@ def get_pricing():
     return jsonify(pricing)
 
 
-def _format_store_product(row, include_private_links=False):
+def _parse_gallery_json(raw_json, primary_thumb=""):
+    items = []
+    seen = set()
+    if primary_thumb:
+        items.append({"media_type": "image", "url": primary_thumb})
+        seen.add(primary_thumb)
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+            if isinstance(parsed, list):
+                for entry in parsed[:12]:
+                    if isinstance(entry, str):
+                        u = clean_drive_url(entry.strip())
+                        if u and u not in seen:
+                            items.append({"media_type": "image", "url": u})
+                            seen.add(u)
+                    elif isinstance(entry, dict):
+                        mtype = "video" if str(entry.get("media_type")).lower() == "video" else "image"
+                        u = normalize_media_url(entry.get("url") or "", mtype)
+                        if u and u not in seen:
+                            items.append({"media_type": mtype, "url": u})
+                            seen.add(u)
+        except Exception:
+            pass
+    return items
+
+
+def _get_store_sales_map():
+    rows = execute_query(
+        """
+        SELECT sp.id, COUNT(pay.id) AS paid_sales
+        FROM store_products sp
+        LEFT JOIN payments pay
+          ON (pay.product_id = sp.id OR (pay.product_id IS NULL AND LOWER(pay.product_title) = LOWER(sp.title)))
+         AND pay.status IN ('captured', 'manual')
+        GROUP BY sp.id
+        """,
+        fetch=True,
+    ) or []
+    return {int(r["id"]): int(r.get("paid_sales") or 0) for r in rows}
+
+
+def _format_store_product(row, include_private_links=False, sales_map=None):
     base = float(row["price"])
     sale = float(row["sale_price"]) if row.get("sale_price") is not None else base
     disc_percent = ((base - sale) / base) * 100 if base > sale and base > 0 else 0
+    thumb = clean_drive_url(row.get("thumbnail_url") or "")
+    gallery = _parse_gallery_json(row.get("gallery_json"), primary_thumb=thumb)
+    sales_count = (sales_map or {}).get(row["id"], 0)
+    if sales_count == 0:
+        sales_count = int(row.get("downloads_count") or 0)
     payload = {
         "id": encrypt_id(row["id"]),
         "raw_id": row["id"] if include_private_links else None,
@@ -1008,7 +1060,8 @@ def _format_store_product(row, include_private_links=False):
         "original_price": base,
         "sale_price": sale,
         "discount_percent": round(disc_percent, 1),
-        "thumbnail": clean_drive_url(row.get("thumbnail_url") or ""),
+        "thumbnail": thumb,
+        "gallery": gallery,
         "tech_stack": row.get("tech_stack") or "",
         "category": row.get("category") or "project",
         "is_public": bool(row.get("is_public", True)),
@@ -1016,21 +1069,25 @@ def _format_store_product(row, include_private_links=False):
         "demo_url": row.get("demo_url") or "",
         "version": row.get("version") or "1.0",
         "downloads_count": int(row.get("downloads_count") or 0),
+        "sales_count": sales_count,
         "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
     }
     if include_private_links:
         payload["source_code_link"] = row.get("source_code_link") or ""
         payload["guide_link"] = row.get("guide_link") or ""
+        payload["gallery_json"] = row.get("gallery_json") or ""
     return payload
 
 
 @app.route("/api/store")
 def get_store_products():
     show_all = request.args.get("all") == "true"
+    sort_mode = (request.args.get("sort") or "").strip().lower()
     is_staff = current_user.is_authenticated and getattr(current_user, "is_manager", False)
 
     if not show_all or not is_staff:
-        cached = db_cache.get("store_products", timeout=120)
+        cache_key = f"store_products_{sort_mode or 'default'}"
+        cached = db_cache.get(cache_key, timeout=120)
         if cached is not None:
             return jsonify(cached)
 
@@ -1042,10 +1099,17 @@ def get_store_products():
     if rows is None:
         return jsonify({"error": "Failed to fetch store products"}), 500
 
-    # Security: Do NOT leak private source_code_link to unauthenticated/public catalog API
-    products = [_format_store_product(r, include_private_links=is_staff) for r in rows]
+    sales_map = _get_store_sales_map()
+    products = [_format_store_product(r, include_private_links=is_staff, sales_map=sales_map) for r in rows]
+    max_sales = max((p["sales_count"] for p in products), default=0)
+    for p in products:
+        p["is_top_sold"] = max_sales > 0 and p["sales_count"] == max_sales
+
+    if sort_mode == "top":
+        products.sort(key=lambda p: (p["sales_count"], p["discount_percent"]), reverse=True)
+
     if not show_all or not is_staff:
-        db_cache.set("store_products", products)
+        db_cache.set(f"store_products_{sort_mode or 'default'}", products)
     return jsonify(products)
 
 
@@ -1317,6 +1381,7 @@ def payment_verify():
         "UPDATE store_products SET downloads_count = COALESCE(downloads_count, 0) + 1 WHERE id = %s",
         (product_id,),
     )
+    _clear_store_caches()
     if order_row.get("coupon_code"):
         execute_query(
             "UPDATE coupons SET used_count = COALESCE(used_count, 0) + 1 WHERE UPPER(code) = UPPER(%s)",
@@ -2114,6 +2179,9 @@ def manage_coupons():
             "max_uses": int(r.get("max_uses") or 0),
             "used_count": int(r.get("used_count") or 0),
             "expires_at": r["expires_at"].isoformat() if r.get("expires_at") else None,
+            "promo_title": r.get("promo_title") or "",
+            "promo_message": r.get("promo_message") or "",
+            "is_featured": bool(r.get("is_featured", True)),
             "is_active": bool(r.get("is_active", True)),
         }
         for r in rows
@@ -2137,6 +2205,9 @@ def manage_coupon_save():
     except (ValueError, TypeError):
         return jsonify({"error": "Invalid max uses count."}), 400
     is_active = bool(data.get("is_active", True))
+    is_featured = bool(data.get("is_featured", True))
+    promo_title = clean_text(data.get("promo_title"), 140) or None
+    promo_message = clean_text(data.get("promo_message"), 500) or None
 
     if not code or len(code) < 3 or not code.isalnum():
         return jsonify({"error": "Coupon code must be 3–50 alphanumeric characters."}), 400
@@ -2157,18 +2228,22 @@ def manage_coupon_save():
 
     execute_query(
         """
-        INSERT INTO coupons (code, discount_type, discount_value, min_order_amount, max_uses, expires_at, is_active, created_by)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO coupons (code, discount_type, discount_value, min_order_amount, max_uses, expires_at, promo_title, promo_message, is_featured, is_active, created_by)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (code) DO UPDATE SET
             discount_type = EXCLUDED.discount_type,
             discount_value = EXCLUDED.discount_value,
             min_order_amount = EXCLUDED.min_order_amount,
             max_uses = EXCLUDED.max_uses,
             expires_at = EXCLUDED.expires_at,
+            promo_title = EXCLUDED.promo_title,
+            promo_message = EXCLUDED.promo_message,
+            is_featured = EXCLUDED.is_featured,
             is_active = EXCLUDED.is_active
         """,
-        (code, dtype, dval, min_order, max_uses, expires_at, is_active, current_user.id),
+        (code, dtype, dval, min_order, max_uses, expires_at, promo_title, promo_message, is_featured, is_active, current_user.id),
     )
+    db_cache.delete("homepage_showcase")
     log_audit(current_user, "coupon_saved", "coupon", code, f"{dtype}:{dval}")
     return jsonify({"success": True})
 
@@ -2178,6 +2253,7 @@ def manage_coupon_save():
 @manager_required
 def manage_coupon_delete(coupon_id):
     execute_query("DELETE FROM coupons WHERE id = %s", (coupon_id,))
+    db_cache.delete("homepage_showcase")
     log_audit(current_user, "coupon_deleted", "coupon", coupon_id)
     return jsonify({"success": True})
 
@@ -2443,6 +2519,20 @@ def _validate_store_payload(data):
     if demo_url and not is_safe_url(demo_url, allow_relative=False):
         return None, "Demo URL must be a valid http(s) URL."
 
+    gallery_clean = []
+    raw_gallery = data.get("gallery")
+    if isinstance(raw_gallery, list):
+        for g in raw_gallery[:10]:
+            if isinstance(g, dict):
+                mtype = "video" if str(g.get("media_type")).lower() == "video" else "image"
+                u = clean_text(g.get("url"), 1000)
+                if u and is_safe_url(u, allow_relative=True):
+                    gallery_clean.append({"media_type": mtype, "url": u})
+            elif isinstance(g, str):
+                u = clean_text(g, 1000)
+                if u and is_safe_url(u, allow_relative=True):
+                    gallery_clean.append({"media_type": "image", "url": u})
+
     return {
         "title": title,
         "description": clean_text(data.get("description"), 5000, allow_newlines=True) or "",
@@ -2456,8 +2546,17 @@ def _validate_store_payload(data):
         "guide_link": guide_link or None,
         "badge_text": clean_text(data.get("badge_text"), 60) or None,
         "demo_url": demo_url or None,
+        "gallery_json": json.dumps(gallery_clean) if gallery_clean else None,
         "version": clean_text(data.get("version"), 40) or "1.0",
     }, None
+
+
+def _clear_store_caches():
+    db_cache.delete("store_products")
+    db_cache.delete("store_products_default")
+    db_cache.delete("store_products_top")
+    db_cache.delete("homepage_showcase")
+    db_cache.delete("overall_stats")
 
 
 @app.route("/api/admin/store/add", methods=["POST"])
@@ -2472,22 +2571,21 @@ def admin_store_add():
         """
         INSERT INTO store_products (
             title, description, price, sale_price, thumbnail_url, tech_stack,
-            category, source_code_link, is_public, guide_link, badge_text, demo_url, version
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            category, source_code_link, is_public, guide_link, badge_text, demo_url, gallery_json, version
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
         (
             parsed["title"], parsed["description"], parsed["price"], parsed["sale_price"],
             parsed["thumbnail_url"], parsed["tech_stack"], parsed["category"],
             parsed["source_code_link"], parsed["is_public"], parsed["guide_link"],
-            parsed["badge_text"], parsed["demo_url"], parsed["version"],
+            parsed["badge_text"], parsed["demo_url"], parsed["gallery_json"], parsed["version"],
         ),
     )
     if not row:
         return jsonify({"error": "Failed to create product (title may already exist)."}), 400
 
-    db_cache.delete("store_products")
-    db_cache.delete("overall_stats")
+    _clear_store_caches()
     log_audit(current_user, "store_product_added", "store_product", row["id"], parsed["title"])
     return jsonify({"success": True})
 
@@ -2510,18 +2608,17 @@ def admin_store_update(product_id):
         SET title = %s, description = %s, price = %s, sale_price = %s,
             thumbnail_url = %s, tech_stack = %s, category = %s,
             source_code_link = %s, is_public = %s, guide_link = %s,
-            badge_text = %s, demo_url = %s, version = %s, updated_at = CURRENT_TIMESTAMP
+            badge_text = %s, demo_url = %s, gallery_json = %s, version = %s, updated_at = CURRENT_TIMESTAMP
         WHERE id = %s
         """,
         (
             parsed["title"], parsed["description"], parsed["price"], parsed["sale_price"],
             parsed["thumbnail_url"], parsed["tech_stack"], parsed["category"],
             parsed["source_code_link"], parsed["is_public"], parsed["guide_link"],
-            parsed["badge_text"], parsed["demo_url"], parsed["version"], real_id,
+            parsed["badge_text"], parsed["demo_url"], parsed["gallery_json"], parsed["version"], real_id,
         ),
     )
-    db_cache.delete("store_products")
-    db_cache.delete("overall_stats")
+    _clear_store_caches()
     log_audit(current_user, "store_product_updated", "store_product", real_id, parsed["title"])
     return jsonify({"success": True})
 
@@ -2534,8 +2631,7 @@ def admin_store_delete(product_id):
     if real_id is None:
         return jsonify({"error": "Invalid Product ID format"}), 400
     execute_query("DELETE FROM store_products WHERE id = %s", (real_id,))
-    db_cache.delete("store_products")
-    db_cache.delete("overall_stats")
+    _clear_store_caches()
     log_audit(current_user, "store_product_deleted", "store_product", real_id)
     return jsonify({"success": True})
 
@@ -3290,6 +3386,373 @@ def admin_broadcast_send():
         "skipped_unsubscribed": skipped_unsub,
         "message": f"Broadcast sent to {sent_count} of {len(recipients)} subscribed users ({skipped_unsub} unsubscribed skipped).",
     })
+
+
+# ── DYNAMIC MEDIA STUDIO, SERVICE SHOWCASE & PROMO COUNTDOWN APIS ──
+ALLOWED_MEDIA_SLOTS = {
+    "hero_slide",
+    "standard_01",
+    "standard_02",
+    "standard_03",
+    "standard_04",
+    "standard_05",
+    "service_card",
+    "store_gallery",
+}
+DEFAULT_SERVICE_IMAGES = {
+    "cybersecurity": "/assets/images/service_cybersecurity.png",
+    "web": "/assets/images/service_web.png",
+    "project": "/assets/images/service_project_dev.png",
+}
+
+
+def _format_media_row(row):
+    has_blob = bool(row.get("has_blob") or row.get("data_blob"))
+    mtype = "video" if row.get("media_type") == "video" else "image"
+    resolved_url = f"/api/media/{row['id']}" if has_blob else normalize_media_url(row.get("url") or "", mtype)
+    return {
+        "id": row["id"],
+        "slot_key": row["slot_key"],
+        "ref_id": int(row.get("ref_id") or 0),
+        "media_type": mtype,
+        "title": row.get("title") or "",
+        "url": resolved_url,
+        "zoom_scale": float(row.get("zoom_scale") or 1.0),
+        "crop_x": float(row.get("crop_x") if row.get("crop_x") is not None else 50.0),
+        "crop_y": float(row.get("crop_y") if row.get("crop_y") is not None else 50.0),
+        "sort_order": int(row.get("sort_order") or 0),
+        "is_active": bool(row.get("is_active", True)),
+    }
+
+
+@app.route("/api/media/<int:media_id>")
+def serve_media_asset(media_id):
+    row = execute_query("SELECT url, data_blob, mime_type FROM media_assets WHERE id = %s", (media_id,), fetch_one=True)
+    if not row:
+        abort(404)
+    blob = row.get("data_blob")
+    if blob and "," in blob:
+        try:
+            header, b64_data = blob.split(",", 1)
+            mime = row.get("mime_type") or "image/jpeg"
+            if mime not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+                mime = "image/jpeg"
+            raw_bytes = base64.b64decode(b64_data)
+            return Response(
+                raw_bytes,
+                mimetype=mime,
+                headers={
+                    "Cache-Control": "public, max-age=86400",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        except Exception:
+            abort(404)
+    url = row.get("url") or ""
+    if url and is_safe_url(url, allow_relative=True):
+        return redirect(url)
+    abort(404)
+
+
+@app.route("/api/homepage-showcase")
+def get_homepage_showcase():
+    cached = db_cache.get("homepage_showcase", timeout=60)
+    if cached is not None:
+        return jsonify(cached)
+
+    media_rows = execute_query(
+        """
+        SELECT id, slot_key, ref_id, media_type, title, url, (data_blob IS NOT NULL) AS has_blob,
+               zoom_scale, crop_x, crop_y, sort_order, is_active
+        FROM media_assets
+        WHERE COALESCE(is_active, TRUE) = TRUE
+        ORDER BY sort_order ASC, id ASC
+        """,
+        fetch=True,
+    ) or []
+
+    hero_slides = []
+    standards = {}
+    service_media_by_ref = {}
+    for mr in media_rows:
+        item = _format_media_row(mr)
+        sk = item["slot_key"]
+        if sk == "hero_slide":
+            hero_slides.append(item)
+        elif sk in ("standard_01", "standard_02", "standard_03", "standard_04", "standard_05"):
+            standards[sk] = item
+        elif sk == "service_card":
+            service_media_by_ref.setdefault(item["ref_id"], []).append(item)
+
+    svc_rows = execute_query(
+        "SELECT * FROM service_cards WHERE COALESCE(is_active, TRUE) = TRUE ORDER BY sort_order ASC, id ASC",
+        fetch=True,
+    ) or []
+    services = []
+    for s in svc_rows:
+        slides = service_media_by_ref.get(s["id"], [])
+        if not slides:
+            fallback_img = DEFAULT_SERVICE_IMAGES.get(s.get("slug"), "/assets/images/service_cybersecurity.png")
+            slides = [{"id": 0, "media_type": "image", "url": fallback_img, "title": s["title"], "zoom_scale": 1.0, "crop_x": 50.0, "crop_y": 50.0}]
+        services.append({
+            "id": s["id"],
+            "slug": s["slug"],
+            "title": s["title"],
+            "description": s["description"],
+            "cta_label": s.get("cta_label") or "Explore Service →",
+            "cta_url": s.get("cta_url") or "services.html",
+            "badge_text": s.get("badge_text") or "",
+            "slides": slides,
+        })
+
+    promo_rows = execute_query(
+        """
+        SELECT code, discount_type, discount_value, min_order_amount, max_uses, used_count,
+               expires_at, promo_title, promo_message
+        FROM coupons
+        WHERE is_active = TRUE
+          AND COALESCE(is_featured, TRUE) = TRUE
+          AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+          AND (max_uses = 0 OR used_count < max_uses)
+        ORDER BY expires_at ASC NULLS LAST, created_at DESC
+        LIMIT 6
+        """,
+        fetch=True,
+    ) or []
+    promos = [
+        {
+            "code": pr["code"],
+            "discount_type": pr["discount_type"],
+            "discount_value": float(pr["discount_value"]),
+            "min_order_amount": float(pr.get("min_order_amount") or 0),
+            "expires_at": pr["expires_at"].isoformat() if pr.get("expires_at") else None,
+            "promo_title": pr.get("promo_title") or "",
+            "promo_message": pr.get("promo_message") or "",
+        }
+        for pr in promo_rows
+    ]
+
+    result = {
+        "hero_slides": hero_slides,
+        "standards": standards,
+        "services": services,
+        "promos": promos,
+    }
+    db_cache.set("homepage_showcase", result)
+    return jsonify(result)
+
+
+@app.route("/api/manage/media/all")
+@login_required
+@manager_required
+def manage_media_all():
+    media_rows = execute_query(
+        """
+        SELECT id, slot_key, ref_id, media_type, title, url, (data_blob IS NOT NULL) AS has_blob,
+               zoom_scale, crop_x, crop_y, sort_order, is_active
+        FROM media_assets
+        ORDER BY slot_key ASC, ref_id ASC, sort_order ASC, id ASC
+        """,
+        fetch=True,
+    ) or []
+    svc_rows = execute_query("SELECT * FROM service_cards ORDER BY sort_order ASC, id ASC", fetch=True) or []
+    return jsonify({
+        "media": [_format_media_row(mr) for mr in media_rows],
+        "service_cards": [
+            {
+                "id": s["id"],
+                "slug": s["slug"],
+                "title": s["title"],
+                "description": s["description"],
+                "cta_label": s.get("cta_label") or "Explore Service →",
+                "cta_url": s.get("cta_url") or "services.html",
+                "badge_text": s.get("badge_text") or "",
+                "sort_order": int(s.get("sort_order") or 0),
+                "is_active": bool(s.get("is_active", True)),
+            }
+            for s in svc_rows
+        ],
+    })
+
+
+@app.route("/api/manage/media/save", methods=["POST"])
+@login_required
+@manager_required
+def manage_media_save():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON body."}), 400
+
+    slot_key = (data.get("slot_key") or "").strip().lower()
+    if slot_key not in ALLOWED_MEDIA_SLOTS:
+        return jsonify({"error": "Invalid media slot."}), 400
+
+    media_type = "video" if str(data.get("media_type")).lower() == "video" else "image"
+    try:
+        ref_id = max(0, int(data.get("ref_id") or 0))
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid reference ID."}), 400
+
+    title = clean_text(data.get("title"), 140) or None
+    data_blob_clean = None
+    mime_type = None
+    url_clean = None
+
+    raw_blob = data.get("data_blob")
+    raw_url = clean_text(data.get("url"), 1200)
+
+    if raw_blob:
+        if media_type != "image":
+            return jsonify({"error": "Direct cropped uploads support images (png/jpg/webp). Use a video URL for videos."}), 400
+        data_blob_clean, mime_type = validate_data_image_uri(raw_blob)
+        if not data_blob_clean:
+            return jsonify({"error": "Uploaded image must be valid PNG/JPEG/WebP under 1.8 MB."}), 400
+    elif raw_url:
+        if not is_safe_url(raw_url, allow_relative=True):
+            return jsonify({"error": "Media URL must be a valid http(s) URL or /assets/ path."}), 400
+        url_clean = raw_url
+    else:
+        return jsonify({"error": "Provide a cropped image upload or a valid media URL."}), 400
+
+    try:
+        zoom_scale = max(1.0, min(3.0, float(data.get("zoom_scale") or 1.0)))
+        crop_x = max(0.0, min(100.0, float(data.get("crop_x") if data.get("crop_x") is not None else 50.0)))
+        crop_y = max(0.0, min(100.0, float(data.get("crop_y") if data.get("crop_y") is not None else 50.0)))
+        sort_order = int(data.get("sort_order") or 0)
+    except (ValueError, TypeError):
+        zoom_scale, crop_x, crop_y, sort_order = 1.0, 50.0, 50.0, 0
+
+    replace_slot = bool(data.get("replace_slot", slot_key.startswith("standard_")))
+    if replace_slot and slot_key.startswith("standard_"):
+        execute_query("DELETE FROM media_assets WHERE slot_key = %s", (slot_key,))
+
+    if sort_order == 0 and slot_key in ("hero_slide", "service_card"):
+        max_row = execute_query(
+            "SELECT COALESCE(MAX(sort_order), 0) AS m FROM media_assets WHERE slot_key = %s AND ref_id = %s",
+            (slot_key, ref_id),
+            fetch_one=True,
+        ) or {}
+        sort_order = int(max_row.get("m") or 0) + 1
+
+    row = execute_returning(
+        """
+        INSERT INTO media_assets (
+            slot_key, ref_id, media_type, title, url, data_blob, mime_type,
+            zoom_scale, crop_x, crop_y, sort_order, is_active, created_by
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)
+        RETURNING id, slot_key, ref_id, media_type, title, url, (data_blob IS NOT NULL) AS has_blob,
+                  zoom_scale, crop_x, crop_y, sort_order, is_active
+        """,
+        (slot_key, ref_id, media_type, title, url_clean, data_blob_clean, mime_type, zoom_scale, crop_x, crop_y, sort_order, current_user.id),
+    )
+    db_cache.delete("homepage_showcase")
+    log_audit(current_user, "media_asset_saved", "media_assets", row["id"] if row else None, f"{slot_key}:{media_type}")
+    return jsonify({"success": True, "item": _format_media_row(row)})
+
+
+@app.route("/api/manage/media/delete/<int:media_id>", methods=["POST"])
+@login_required
+@manager_required
+def manage_media_delete(media_id):
+    execute_query("DELETE FROM media_assets WHERE id = %s", (media_id,))
+    db_cache.delete("homepage_showcase")
+    log_audit(current_user, "media_asset_deleted", "media_assets", media_id)
+    return jsonify({"success": True})
+
+
+@app.route("/api/manage/media/reorder", methods=["POST"])
+@login_required
+@manager_required
+def manage_media_reorder():
+    data = request.get_json(silent=True) or {}
+    ids = data.get("ids") if isinstance(data, dict) else None
+    if not isinstance(ids, list) or not ids:
+        return jsonify({"error": "Ordered IDs list required."}), 400
+    for idx, mid in enumerate(ids[:50], start=1):
+        try:
+            execute_query("UPDATE media_assets SET sort_order = %s WHERE id = %s", (idx, int(mid)))
+        except (ValueError, TypeError):
+            continue
+    db_cache.delete("homepage_showcase")
+    return jsonify({"success": True})
+
+
+@app.route("/api/manage/service-cards/save", methods=["POST"])
+@login_required
+@manager_required
+def manage_service_card_save():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON body."}), 400
+
+    title = clean_text(data.get("title"), 140)
+    desc = clean_text(data.get("description"), 1200)
+    if not title or len(title) < 2 or not desc:
+        return jsonify({"error": "Service title and description are required."}), 400
+
+    cta_label = clean_text(data.get("cta_label"), 60) or "Explore Service →"
+    cta_url_raw = (data.get("cta_url") or "services.html").strip()
+    if not cta_url_raw.startswith(("http://", "https://", "/")):
+        cta_url = cta_url_raw.lstrip("./")
+    else:
+        cta_url = cta_url_raw
+    if not (is_safe_url(cta_url, allow_relative=True) or cta_url.startswith("services.html") or cta_url.startswith("contact.html")):
+        return jsonify({"error": "CTA URL must be a valid relative page or http(s) link."}), 400
+
+    badge_text = clean_text(data.get("badge_text"), 60) or None
+    is_active = bool(data.get("is_active", True))
+    try:
+        sort_order = int(data.get("sort_order") or 0)
+    except (ValueError, TypeError):
+        sort_order = 0
+
+    card_id = data.get("id")
+    if card_id:
+        try:
+            cid = int(card_id)
+        except (ValueError, TypeError):
+            return jsonify({"error": "Invalid service card ID."}), 400
+        execute_query(
+            """
+            UPDATE service_cards
+            SET title = %s, description = %s, cta_label = %s, cta_url = %s,
+                badge_text = %s, sort_order = %s, is_active = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            """,
+            (title, desc, cta_label, cta_url, badge_text, sort_order, is_active, cid),
+        )
+        db_cache.delete("homepage_showcase")
+        log_audit(current_user, "service_card_updated", "service_cards", cid, title)
+        return jsonify({"success": True, "id": cid})
+
+    slug_base = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:45] or "service"
+    slug = f"{slug_base}-{secrets.token_hex(2)}"
+    if sort_order == 0:
+        max_row = execute_query("SELECT COALESCE(MAX(sort_order), 0) AS m FROM service_cards", fetch_one=True) or {}
+        sort_order = int(max_row.get("m") or 0) + 1
+
+    row = execute_returning(
+        """
+        INSERT INTO service_cards (slug, title, description, cta_label, cta_url, badge_text, sort_order, is_active)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id
+        """,
+        (slug, title, desc, cta_label, cta_url, badge_text, sort_order, is_active),
+    )
+    db_cache.delete("homepage_showcase")
+    log_audit(current_user, "service_card_created", "service_cards", row["id"] if row else None, title)
+    return jsonify({"success": True, "id": row["id"] if row else None})
+
+
+@app.route("/api/manage/service-cards/delete/<int:card_id>", methods=["POST"])
+@login_required
+@manager_required
+def manage_service_card_delete(card_id):
+    execute_query("DELETE FROM media_assets WHERE slot_key = 'service_card' AND ref_id = %s", (card_id,))
+    execute_query("DELETE FROM service_cards WHERE id = %s", (card_id,))
+    db_cache.delete("homepage_showcase")
+    log_audit(current_user, "service_card_deleted", "service_cards", card_id)
+    return jsonify({"success": True})
 
 
 if __name__ == "__main__":

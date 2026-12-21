@@ -14,6 +14,8 @@
   let inquiriesList = [];
   let configsList = [];
   let broadcastData = { stats: {}, coupons: [], campaigns: [] };
+  let mediaStudioData = { media: [], service_cards: [] };
+  let storeGalleryItems = [];
   let currencySymbol = '₹';
 
   function showTableLoader(tbodyId, cols, title = 'Loading from Neon DB...') {
@@ -98,8 +100,8 @@
 
     // Wave 1: Primary dashboard & storefront catalog
     await Promise.allSettled([loadAnalytics(), loadPricing(), loadStore(), loadOrders()]);
-    // Wave 2: CRM, Vault, Coupons, Reviews, Users
-    await Promise.allSettled([loadInquiries(), loadUsers(), loadAccessGrants(), loadCoupons(), loadReviews()]);
+    // Wave 2: CRM, Vault, Coupons, Reviews, Users, Media Studio (Admin + Manager)
+    await Promise.allSettled([loadInquiries(), loadUsers(), loadAccessGrants(), loadCoupons(), loadReviews(), loadMediaStudio()]);
     // Wave 3: Admin-only configs, broadcast overview & security logs
     if (isAdmin) {
       showTableLoader('email-logs-tbody', 5, 'Loading Email Delivery Logs...');
@@ -495,6 +497,11 @@
     document.getElementById('store-badge').value = p.badge_text || '';
     document.getElementById('store-version').value = p.version || '1.0';
     document.getElementById('store-is-public').checked = Boolean(p.is_public);
+    const thumbClean = (p.thumbnail || '').trim();
+    storeGalleryItems = (Array.isArray(p.gallery) ? p.gallery : [])
+      .filter(g => g && g.url && g.url !== thumbClean)
+      .map(g => ({ media_type: g.media_type === 'video' ? 'video' : 'image', url: g.url }));
+    renderStoreGalleryList();
     document.getElementById('store-form-title').textContent = 'Edit Store Product';
     document.getElementById('store-submit-btn').textContent = 'Update Product';
     document.getElementById('store-cancel-btn').style.display = 'inline-flex';
@@ -506,9 +513,37 @@
     document.getElementById('store-product-form').reset();
     document.getElementById('store-is-public').checked = true;
     document.getElementById('store-version').value = '1.0';
+    storeGalleryItems = [];
+    renderStoreGalleryList();
     document.getElementById('store-form-title').textContent = 'Add Store Product';
     document.getElementById('store-submit-btn').textContent = 'Save Product';
     document.getElementById('store-cancel-btn').style.display = 'none';
+  }
+
+  function renderStoreGalleryList() {
+    const box = document.getElementById('store-gallery-list');
+    if (!box) return;
+    if (!storeGalleryItems.length) {
+      box.innerHTML = '<span style="font-size:0.78rem;color:var(--muted);">No extra gallery slides yet (only primary thumbnail shown).</span>';
+      return;
+    }
+    box.innerHTML = '';
+    storeGalleryItems.forEach((g, idx) => {
+      const chip = document.createElement('div');
+      chip.style.cssText = 'width:118px;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;';
+      const thumbHtml = window.VRoyals.buildMediaElementHtml(g, { alt: `Slide ${idx + 1}` });
+      chip.innerHTML = `
+        <div style="height:68px;overflow:hidden;background:#050508;">${thumbHtml}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:0.25rem 0.4rem;">
+          <span class="mono" style="font-size:0.65rem;color:var(--muted);">${g.media_type === 'video' ? 'VIDEO' : 'IMG'} #${idx + 1}</span>
+          <button type="button" class="sg-del" style="background:none;border:none;color:#fca5a5;font-size:0.8rem;cursor:pointer;">✕</button>
+        </div>`;
+      chip.querySelector('.sg-del').addEventListener('click', () => {
+        storeGalleryItems.splice(idx, 1);
+        renderStoreGalleryList();
+      });
+      box.appendChild(chip);
+    });
   }
 
   async function deleteStoreProduct(id, title) {
@@ -710,17 +745,25 @@
         return;
       }
       coupons.forEach(c => {
+        const expText = c.expires_at ? new Date(c.expires_at).toLocaleString() : 'No expiry';
         const tr = document.createElement('tr');
         tr.innerHTML = `
-          <td class="mono text-accent" style="font-weight:700;">${esc()(c.code)}</td>
+          <td>
+            <div class="mono text-accent" style="font-weight:700;">${esc()(c.code)}</div>
+            ${c.promo_title ? `<div style="font-size:0.76rem;font-weight:600;margin-top:2px;">${esc()(c.promo_title)}</div>` : ''}
+            ${c.promo_message ? `<div style="font-size:0.72rem;color:var(--muted);max-width:220px;white-space:normal;">${esc()(c.promo_message)}</div>` : ''}
+          </td>
           <td class="mono">${c.discount_type === 'percent' ? `${c.discount_value}%` : fmtMoney(c.discount_value)}</td>
-          <td class="mono">${fmtMoney(c.min_order_amount)}</td>
+          <td class="mono">${fmtMoney(c.min_order_amount)}<div style="font-size:0.7rem;color:var(--muted);">${esc()(expText)}</div></td>
           <td class="mono">${c.used_count} / ${c.max_uses === 0 ? '∞' : c.max_uses}</td>
-          <td><span class="badge ${c.is_active ? 'badge-green' : 'badge-muted'}">${c.is_active ? 'ACTIVE' : 'INACTIVE'}</span></td>
+          <td>
+            <span class="badge ${c.is_active ? 'badge-green' : 'badge-muted'}">${c.is_active ? 'ACTIVE' : 'INACTIVE'}</span>
+            ${c.is_featured ? '<div style="margin-top:4px;"><span class="badge badge-gold">SHOWCASE</span></div>' : ''}
+          </td>
           <td><button type="button" class="btn btn-danger btn-sm cp-del-btn">Delete</button></td>`;
         tr.querySelector('.cp-del-btn').addEventListener('click', async () => {
           const r = await fetch(`/api/manage/coupons/delete/${c.id}`, { method: 'POST' });
-          if (r.ok) { toast('Coupon deleted.', 'success'); loadCoupons(); }
+          if (r.ok) { toast('Coupon deleted.', 'success'); loadCoupons(); if (isAdmin) loadBroadcastOverview(); }
         });
         tbody.appendChild(tr);
       });
@@ -1204,6 +1247,7 @@
         demo_url: document.getElementById('store-demo-link').value,
         badge_text: document.getElementById('store-badge').value,
         version: document.getElementById('store-version').value,
+        gallery: storeGalleryItems,
         is_public: document.getElementById('store-is-public').checked,
       };
       const url = id ? `/api/admin/store/update/${encodeURIComponent(id)}` : '/api/admin/store/add';
@@ -1250,14 +1294,19 @@
           min_order_amount: parseFloat(document.getElementById('cp-min').value || 0),
           max_uses: parseInt(document.getElementById('cp-max').value || 0, 10),
           expires_at: document.getElementById('cp-exp').value,
+          promo_title: document.getElementById('cp-title')?.value.trim() || '',
+          promo_message: document.getElementById('cp-message')?.value.trim() || '',
+          is_featured: document.getElementById('cp-featured') ? document.getElementById('cp-featured').checked : true,
           is_active: true,
         })
       });
       const d = await r.json();
       if (r.ok && d.success) {
-        toast('Promo code saved!', 'success');
+        toast('Promo code saved & synced to Storefront!', 'success');
         e.target.reset();
+        if (document.getElementById('cp-featured')) document.getElementById('cp-featured').checked = true;
         loadCoupons();
+        if (isAdmin) loadBroadcastOverview();
       } else toast(d.error || 'Failed to save coupon', 'error');
     });
 
@@ -1403,6 +1452,527 @@
       btn.disabled = false;
       btn.textContent = 'Broadcast to Subscribed Users →';
     });
+
+    // Store Crop & Gallery Bindings
+    document.getElementById('store-crop-thumb-btn')?.addEventListener('click', () => {
+      openCropStudio({
+        slotKey: 'store_gallery',
+        aspect: 1.6,
+        title: 'Crop & Upload Product Thumbnail',
+        onDone: item => {
+          document.getElementById('store-thumbnail').value = item.url;
+          toast('Thumbnail cropped and uploaded!', 'success');
+        }
+      });
+    });
+    document.getElementById('store-add-gallery-img')?.addEventListener('click', () => {
+      openCropStudio({
+        slotKey: 'store_gallery',
+        aspect: 1.6,
+        title: 'Crop & Add Product Gallery Image',
+        onDone: item => {
+          storeGalleryItems.push({ media_type: 'image', url: item.url });
+          renderStoreGalleryList();
+        }
+      });
+    });
+    document.getElementById('store-add-gallery-vid')?.addEventListener('click', () => {
+      openCropStudio({
+        slotKey: 'store_gallery',
+        mode: 'url',
+        title: 'Add Product Demo Video or Image URL',
+        onDone: item => {
+          storeGalleryItems.push({ media_type: item.media_type || 'video', url: item.url });
+          renderStoreGalleryList();
+        }
+      });
+    });
+
+    // Service Card Form
+    document.getElementById('service-card-form')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const idVal = document.getElementById('sc-id').value;
+      const r = await fetch('/api/manage/service-cards/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: idVal ? Number(idVal) : null,
+          title: document.getElementById('sc-title').value.trim(),
+          description: document.getElementById('sc-desc').value.trim(),
+          cta_label: document.getElementById('sc-cta-label').value.trim(),
+          cta_url: document.getElementById('sc-cta-url').value.trim(),
+          sort_order: parseInt(document.getElementById('sc-sort').value || 0, 10),
+          is_active: true,
+        })
+      });
+      const d = await r.json();
+      if (r.ok && d.success) {
+        toast('Core Service card saved!', 'success');
+        resetServiceCardForm();
+        loadMediaStudio();
+      } else toast(d.error || 'Failed to save service card', 'error');
+    });
+
+    initCropStudioControls();
+    renderStoreGalleryList();
+  }
+
+  // ── 13. HOMEPAGE MEDIA & CARDS STUDIO + INTERACTIVE CROP/ZOOM STUDIO ──
+  const STANDARD_LABELS = [
+    { slot: 'standard_01', num: '01 / SECURITY', title: 'Security-First Architecture', fallback: '/assets/images/work_security_audit.png' },
+    { slot: 'standard_02', num: '02 / DELIVERY', title: 'Automated Client Vault', fallback: '/assets/images/work_saas.png' },
+    { slot: 'standard_03', num: '03 / FRONTEND', title: 'Multi-Device Precision', fallback: '/assets/images/service_web.png' },
+    { slot: 'standard_04', num: '04 / BACKEND', title: 'Scalable Data Systems', fallback: '/assets/images/service_project_dev.png' },
+    { slot: 'standard_05', num: '05 / SUPPORT', title: 'Direct Engineering Support', fallback: '/assets/images/work_commercial.png' },
+  ];
+
+  async function loadMediaStudio() {
+    try {
+      const resp = await fetch('/api/manage/media/all');
+      if (!resp.ok) return;
+      mediaStudioData = await resp.json();
+      renderHeroMediaGrid();
+      renderStandardsMediaGrid();
+      renderServiceCardsStudio();
+    } catch (e) {}
+  }
+
+  async function deleteMediaItem(id) {
+    if (!confirm('Remove this media slide?')) return;
+    const r = await fetch(`/api/manage/media/delete/${id}`, { method: 'POST' });
+    if (r.ok) {
+      toast('Media removed.', 'success');
+      loadMediaStudio();
+    }
+  }
+
+  async function moveMediaOrder(list, idx, delta) {
+    const swapIdx = idx + delta;
+    if (swapIdx < 0 || swapIdx >= list.length) return;
+    const copy = list.map(x => x.id);
+    const tmp = copy[idx];
+    copy[idx] = copy[swapIdx];
+    copy[swapIdx] = tmp;
+    const r = await fetch('/api/manage/media/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: copy })
+    });
+    if (r.ok) loadMediaStudio();
+  }
+
+  function renderHeroMediaGrid() {
+    const grid = document.getElementById('hero-media-grid');
+    if (!grid) return;
+    const slides = (mediaStudioData.media || []).filter(m => m.slot_key === 'hero_slide');
+    if (!slides.length) {
+      grid.innerHTML = '<div style="grid-column:1/-1;color:var(--muted);font-size:0.86rem;">No hero slides saved yet. Add an image or video above.</div>';
+      return;
+    }
+    grid.innerHTML = '';
+    slides.forEach((s, idx) => {
+      const card = document.createElement('div');
+      card.className = 'media-item-card';
+      card.innerHTML = `
+        <div class="media-item-preview">${window.VRoyals.buildMediaElementHtml(s, { alt: s.title || 'Hero Slide' })}</div>
+        <div style="padding:0.75rem;display:flex;flex-direction:column;gap:0.5rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+            <span class="badge ${s.media_type === 'video' ? 'badge-gold' : 'badge-green'}">SLIDE ${idx + 1} · ${s.media_type.toUpperCase()}</span>
+          </div>
+          <div style="font-size:0.82rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc()(s.title || `Slide #${idx + 1}`)}</div>
+          <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost btn-sm hm-up" ${idx === 0 ? 'disabled' : ''}>←</button>
+            <button type="button" class="btn btn-ghost btn-sm hm-dn" ${idx === slides.length - 1 ? 'disabled' : ''}>→</button>
+            <button type="button" class="btn btn-danger btn-sm hm-del" style="margin-left:auto;">Delete</button>
+          </div>
+        </div>`;
+      card.querySelector('.hm-up').addEventListener('click', () => moveMediaOrder(slides, idx, -1));
+      card.querySelector('.hm-dn').addEventListener('click', () => moveMediaOrder(slides, idx, 1));
+      card.querySelector('.hm-del').addEventListener('click', () => deleteMediaItem(s.id));
+      grid.appendChild(card);
+    });
+  }
+
+  function renderStandardsMediaGrid() {
+    const grid = document.getElementById('standards-media-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const allMedia = mediaStudioData.media || [];
+    STANDARD_LABELS.forEach(def => {
+      const match = allMedia.filter(m => m.slot_key === def.slot).slice(-1)[0];
+      const previewItem = match || { media_type: 'image', url: def.fallback, title: def.title };
+      const box = document.createElement('div');
+      box.className = 'std-admin-card';
+      box.innerHTML = `
+        <div>
+          <div class="mono" style="font-size:0.68rem;color:var(--accent);font-weight:700;">${esc()(def.num)}</div>
+          <div style="font-weight:700;font-size:0.95rem;margin-top:0.2rem;">${esc()(def.title)}</div>
+        </div>
+        <div class="std-admin-mini-preview">${window.VRoyals.buildMediaElementHtml(previewItem, { alt: def.title })}</div>
+        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm st-crop-btn">Crop &amp; Zoom Image</button>
+          <button type="button" class="btn btn-ghost btn-sm st-url-btn">URL / Video</button>
+        </div>`;
+      box.querySelector('.st-crop-btn').addEventListener('click', () => {
+        openCropStudio({ slotKey: def.slot, aspect: 1.6, title: `${def.num} — Crop Bottom-Right Image`, replaceSlot: true });
+      });
+      box.querySelector('.st-url-btn').addEventListener('click', () => {
+        openCropStudio({ slotKey: def.slot, mode: 'url', title: `${def.num} — Set Media URL or Video`, replaceSlot: true });
+      });
+      grid.appendChild(box);
+    });
+  }
+
+  function editServiceCardForm(sc) {
+    document.getElementById('sc-id').value = sc.id;
+    document.getElementById('sc-title').value = dec()(sc.title);
+    document.getElementById('sc-desc').value = dec()(sc.description);
+    document.getElementById('sc-cta-label').value = dec()(sc.cta_label || 'Explore Service →');
+    document.getElementById('sc-cta-url').value = sc.cta_url || 'services.html';
+    document.getElementById('sc-sort').value = sc.sort_order || 0;
+    document.getElementById('svc-card-form-title').textContent = `Edit Core Service: ${dec()(sc.title)}`;
+    document.getElementById('sc-submit-btn').textContent = 'Update Service Card';
+    document.getElementById('sc-cancel-btn').style.display = 'inline-flex';
+    document.getElementById('service-card-form').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function resetServiceCardForm() {
+    document.getElementById('sc-id').value = '';
+    document.getElementById('service-card-form').reset();
+    document.getElementById('sc-cta-label').value = 'Explore Service →';
+    document.getElementById('sc-cta-url').value = 'services.html';
+    document.getElementById('svc-card-form-title').textContent = 'Core Services ("What We Do") — Dynamic Cards & Slideshows';
+    document.getElementById('sc-submit-btn').textContent = 'Save Service Card';
+    document.getElementById('sc-cancel-btn').style.display = 'none';
+  }
+
+  function renderServiceCardsStudio() {
+    const listWrap = document.getElementById('service-cards-media-list');
+    if (!listWrap) return;
+    const cards = mediaStudioData.service_cards || [];
+    const allMedia = mediaStudioData.media || [];
+    if (!cards.length) {
+      listWrap.innerHTML = '<div style="color:var(--muted);font-size:0.86rem;">No service cards created yet.</div>';
+      return;
+    }
+    listWrap.innerHTML = '';
+    cards.forEach(sc => {
+      const slides = allMedia.filter(m => m.slot_key === 'service_card' && Number(m.ref_id) === Number(sc.id));
+      const row = document.createElement('div');
+      row.className = 'panel-card';
+      row.style.cssText = 'margin:0;background:var(--surface2);padding:1.15rem;';
+      row.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:0.85rem;margin-bottom:0.85rem;">
+          <div>
+            <h4 style="margin:0;">${esc()(sc.title)}</h4>
+            <p style="font-size:0.82rem;margin:0.25rem 0 0;color:var(--muted);">${esc()(sc.description)}</p>
+          </div>
+          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm sc-add-img">+ Crop Image</button>
+            <button type="button" class="btn btn-ghost btn-sm sc-add-vid">+ Video / URL</button>
+            <button type="button" class="btn btn-ghost btn-sm sc-edit-btn">Edit Card</button>
+            <button type="button" class="btn btn-danger btn-sm sc-del-btn">Delete</button>
+          </div>
+        </div>
+        <div class="media-thumb-grid sc-slides-wrap"></div>`;
+      const slidesWrap = row.querySelector('.sc-slides-wrap');
+      if (!slides.length) {
+        slidesWrap.innerHTML = '<div style="grid-column:1/-1;font-size:0.8rem;color:var(--muted);">Using default built-in card graphic. Add multiple images or videos to activate &lt; &gt; carousel slides!</div>';
+      } else {
+        slides.forEach((s, idx) => {
+          const item = document.createElement('div');
+          item.className = 'media-item-card';
+          item.style.background = 'var(--surface)';
+          item.innerHTML = `
+            <div class="media-item-preview">${window.VRoyals.buildMediaElementHtml(s, { alt: s.title || sc.title })}</div>
+            <div style="padding:0.55rem;display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
+              <span class="badge ${s.media_type === 'video' ? 'badge-gold' : 'badge-green'}">#${idx + 1} ${s.media_type.toUpperCase()}</span>
+              <button type="button" class="btn btn-ghost btn-sm s-up" ${idx === 0 ? 'disabled' : ''}>←</button>
+              <button type="button" class="btn btn-ghost btn-sm s-dn" ${idx === slides.length - 1 ? 'disabled' : ''}>→</button>
+              <button type="button" class="btn btn-danger btn-sm s-del" style="margin-left:auto;">✕</button>
+            </div>`;
+          item.querySelector('.s-up').addEventListener('click', () => moveMediaOrder(slides, idx, -1));
+          item.querySelector('.s-dn').addEventListener('click', () => moveMediaOrder(slides, idx, 1));
+          item.querySelector('.s-del').addEventListener('click', () => deleteMediaItem(s.id));
+          slidesWrap.appendChild(item);
+        });
+      }
+
+      row.querySelector('.sc-add-img').addEventListener('click', () => {
+        openCropStudio({ slotKey: 'service_card', refId: sc.id, aspect: 1.6, title: `${dec()(sc.title)} — Add Cropped Image Slide` });
+      });
+      row.querySelector('.sc-add-vid').addEventListener('click', () => {
+        openCropStudio({ slotKey: 'service_card', refId: sc.id, mode: 'url', title: `${dec()(sc.title)} — Add Video or Image URL` });
+      });
+      row.querySelector('.sc-edit-btn').addEventListener('click', () => editServiceCardForm(sc));
+      row.querySelector('.sc-del-btn').addEventListener('click', async () => {
+        if (!confirm(`Delete service card "${dec()(sc.title)}" and its attached slides?`)) return;
+        const r = await fetch(`/api/manage/service-cards/delete/${sc.id}`, { method: 'POST' });
+        if (r.ok) { toast('Service card deleted.', 'success'); loadMediaStudio(); }
+      });
+      listWrap.appendChild(row);
+    });
+  }
+
+  // Interactive HTML5 Canvas Crop + Zoom State
+  let cropCtx = {
+    slotKey: 'hero_slide',
+    refId: 0,
+    replaceSlot: false,
+    mode: 'crop',
+    aspect: 1.6,
+    img: null,
+    zoom: 1.0,
+    panX: 0,
+    panY: 0,
+    dragging: false,
+    lastX: 0,
+    lastY: 0,
+    onDone: null,
+  };
+
+  function setCropMode(mode) {
+    cropCtx.mode = mode === 'url' ? 'url' : 'crop';
+    document.querySelectorAll('#crop-mode-tabs .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.cmode === cropCtx.mode));
+    document.getElementById('crop-panel-upload').style.display = cropCtx.mode === 'crop' ? 'block' : 'none';
+    document.getElementById('crop-panel-url').style.display = cropCtx.mode === 'url' ? 'block' : 'none';
+  }
+
+  function openCropStudio(opts = {}) {
+    cropCtx.slotKey = opts.slotKey || 'hero_slide';
+    cropCtx.refId = opts.refId || 0;
+    cropCtx.replaceSlot = Boolean(opts.replaceSlot);
+    cropCtx.aspect = Number(opts.aspect || 1.6);
+    cropCtx.onDone = typeof opts.onDone === 'function' ? opts.onDone : null;
+    cropCtx.zoom = 1.0;
+    cropCtx.panX = 0;
+    cropCtx.panY = 0;
+    cropCtx.img = null;
+
+    document.getElementById('crop-modal-title').textContent = opts.title || 'Upload, Crop & Zoom Media';
+    document.getElementById('crop-aspect-select').value = String(cropCtx.aspect === 16 / 9 ? '1.7778' : (opts.aspect || '1.6'));
+    document.getElementById('crop-zoom-range').value = '1';
+    document.getElementById('crop-zoom-val').textContent = '1.00x';
+    document.getElementById('crop-file-input').value = '';
+    document.getElementById('crop-media-title').value = '';
+    document.getElementById('url-media-title').value = '';
+    document.getElementById('url-media-input').value = '';
+    document.getElementById('crop-live-output').removeAttribute('src');
+    document.getElementById('url-live-preview').innerHTML = 'Enter a valid URL above to preview';
+    setCropMode(opts.mode || 'crop');
+    drawCropCanvas();
+    document.getElementById('media-crop-modal').classList.add('open');
+  }
+
+  function getCropDimensions() {
+    const baseW = 640;
+    const h = Math.round(baseW / cropCtx.aspect);
+    return { w: baseW, h };
+  }
+
+  function renderCroppedCanvasToImage(targetWidth) {
+    if (!cropCtx.img) return null;
+    const { w, h } = getCropDimensions();
+    const outW = targetWidth || w;
+    const outH = Math.round(outW / cropCtx.aspect);
+    const off = document.createElement('canvas');
+    off.width = outW;
+    off.height = outH;
+    const ctx = off.getContext('2d');
+    ctx.fillStyle = '#050508';
+    ctx.fillRect(0, 0, outW, outH);
+
+    const img = cropCtx.img;
+    const baseScale = Math.max(outW / img.width, outH / img.height);
+    const scale = baseScale * cropCtx.zoom;
+    const drawW = img.width * scale;
+    const drawH = img.height * scale;
+    const ratio = outW / w;
+    const maxPanX = Math.max(0, (drawW - outW) / 2);
+    const maxPanY = Math.max(0, (drawH - outH) / 2);
+    const clX = Math.max(-maxPanX, Math.min(maxPanX, cropCtx.panX * ratio));
+    const clY = Math.max(-maxPanY, Math.min(maxPanY, cropCtx.panY * ratio));
+    const dx = (outW - drawW) / 2 + clX;
+    const dy = (outH - drawH) / 2 + clY;
+    ctx.drawImage(img, dx, dy, drawW, drawH);
+    return off.toDataURL('image/jpeg', 0.86);
+  }
+
+  function drawCropCanvas() {
+    const canvas = document.getElementById('crop-canvas');
+    if (!canvas) return;
+    const { w, h } = getCropDimensions();
+    canvas.width = w;
+    canvas.height = h;
+    const stage = document.getElementById('crop-canvas-stage');
+    if (stage) stage.style.aspectRatio = String(cropCtx.aspect);
+    const prevBox = document.querySelector('#crop-panel-upload .crop-preview-box');
+    if (prevBox) prevBox.style.aspectRatio = String(cropCtx.aspect);
+
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#07070c';
+    ctx.fillRect(0, 0, w, h);
+
+    if (!cropCtx.img) {
+      ctx.fillStyle = '#8a8a9a';
+      ctx.font = '600 15px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Click "Choose Image File" above to crop & zoom', w / 2, h / 2);
+      return;
+    }
+
+    const img = cropCtx.img;
+    const baseScale = Math.max(w / img.width, h / img.height);
+    const scale = baseScale * cropCtx.zoom;
+    const drawW = img.width * scale;
+    const drawH = img.height * scale;
+    const maxPanX = Math.max(0, (drawW - w) / 2);
+    const maxPanY = Math.max(0, (drawH - h) / 2);
+    cropCtx.panX = Math.max(-maxPanX, Math.min(maxPanX, cropCtx.panX));
+    cropCtx.panY = Math.max(-maxPanY, Math.min(maxPanY, cropCtx.panY));
+
+    const dx = (w - drawW) / 2 + cropCtx.panX;
+    const dy = (h - drawH) / 2 + cropCtx.panY;
+    ctx.drawImage(img, dx, dy, drawW, drawH);
+
+    // Subtle rule-of-thirds crop guide lines
+    ctx.strokeStyle = 'rgba(245, 197, 24, 0.35)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo((w / 3) * i, 0); ctx.lineTo((w / 3) * i, h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, (h / 3) * i); ctx.lineTo(w, (h / 3) * i); ctx.stroke();
+    }
+
+    const liveUrl = renderCroppedCanvasToImage(640);
+    const outImg = document.getElementById('crop-live-output');
+    if (outImg && liveUrl) outImg.src = liveUrl;
+  }
+
+  function initCropStudioControls() {
+    document.querySelectorAll('#crop-mode-tabs .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => setCropMode(btn.dataset.cmode));
+    });
+
+    document.getElementById('crop-file-input')?.addEventListener('change', e => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const image = new Image();
+        image.onload = () => {
+          cropCtx.img = image;
+          cropCtx.zoom = 1.0;
+          cropCtx.panX = 0;
+          cropCtx.panY = 0;
+          document.getElementById('crop-zoom-range').value = '1';
+          document.getElementById('crop-zoom-val').textContent = '1.00x';
+          drawCropCanvas();
+        };
+        image.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById('crop-aspect-select')?.addEventListener('change', e => {
+      cropCtx.aspect = parseFloat(e.target.value) || 1.6;
+      drawCropCanvas();
+    });
+
+    function applyZoom(nextZ) {
+      cropCtx.zoom = Math.max(1.0, Math.min(3.0, nextZ));
+      document.getElementById('crop-zoom-range').value = String(cropCtx.zoom);
+      document.getElementById('crop-zoom-val').textContent = `${cropCtx.zoom.toFixed(2)}x`;
+      drawCropCanvas();
+    }
+    document.getElementById('crop-zoom-range')?.addEventListener('input', e => applyZoom(parseFloat(e.target.value)));
+    document.getElementById('crop-zoom-in')?.addEventListener('click', () => applyZoom(cropCtx.zoom + 0.15));
+    document.getElementById('crop-zoom-out')?.addEventListener('click', () => applyZoom(cropCtx.zoom - 0.15));
+    document.getElementById('crop-reset-btn')?.addEventListener('click', () => {
+      cropCtx.panX = 0;
+      cropCtx.panY = 0;
+      applyZoom(1.0);
+    });
+
+    const stage = document.getElementById('crop-canvas-stage');
+    if (stage) {
+      stage.addEventListener('pointerdown', e => {
+        cropCtx.dragging = true;
+        cropCtx.lastX = e.clientX;
+        cropCtx.lastY = e.clientY;
+        stage.setPointerCapture?.(e.pointerId);
+      });
+      stage.addEventListener('pointermove', e => {
+        if (!cropCtx.dragging || !cropCtx.img) return;
+        const rect = stage.getBoundingClientRect();
+        const scaleFactor = getCropDimensions().w / (rect.width || 1);
+        cropCtx.panX += (e.clientX - cropCtx.lastX) * scaleFactor;
+        cropCtx.panY += (e.clientY - cropCtx.lastY) * scaleFactor;
+        cropCtx.lastX = e.clientX;
+        cropCtx.lastY = e.clientY;
+        drawCropCanvas();
+      });
+      const stopDrag = () => { cropCtx.dragging = false; };
+      stage.addEventListener('pointerup', stopDrag);
+      stage.addEventListener('pointercancel', stopDrag);
+    }
+
+    const updateUrlPreview = () => {
+      const box = document.getElementById('url-live-preview');
+      const urlVal = document.getElementById('url-media-input')?.value.trim();
+      const mtype = document.getElementById('url-media-type')?.value || 'image';
+      if (!box) return;
+      if (!urlVal) { box.innerHTML = 'Enter a valid URL above to preview'; return; }
+      box.innerHTML = window.VRoyals.buildMediaElementHtml({ media_type: mtype, url: urlVal, title: 'URL Preview' });
+    };
+    document.getElementById('url-media-input')?.addEventListener('input', updateUrlPreview);
+    document.getElementById('url-media-type')?.addEventListener('change', updateUrlPreview);
+
+    document.getElementById('crop-save-btn')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      let payload = {
+        slot_key: cropCtx.slotKey,
+        ref_id: cropCtx.refId,
+        replace_slot: cropCtx.replaceSlot,
+        zoom_scale: cropCtx.zoom,
+      };
+      if (cropCtx.mode === 'crop') {
+        if (!cropCtx.img) { toast('Please select an image file first.', 'error'); return; }
+        const outWidth = cropCtx.slotKey === 'hero_slide' ? 1280 : 800;
+        payload.media_type = 'image';
+        payload.title = document.getElementById('crop-media-title').value.trim();
+        payload.data_blob = renderCroppedCanvasToImage(outWidth);
+      } else {
+        const u = document.getElementById('url-media-input').value.trim();
+        const mtype = document.getElementById('url-media-type').value;
+        if (!u) { toast('Enter a valid media URL.', 'error'); return; }
+        payload.media_type = mtype;
+        payload.title = document.getElementById('url-media-title').value.trim();
+        payload.url = u;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      try {
+        const r = await fetch('/api/manage/media/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const d = await r.json();
+        if (r.ok && d.success) {
+          document.getElementById('media-crop-modal').classList.remove('open');
+          toast('Media saved & published!', 'success');
+          if (cropCtx.onDone) cropCtx.onDone(d.item);
+          loadMediaStudio();
+        } else {
+          toast(d.error || 'Failed to save media.', 'error');
+        }
+      } catch (err) {
+        toast('Network error saving media.', 'error');
+      }
+      btn.disabled = false;
+      btn.textContent = 'Save Media';
+    });
   }
 
   window.ConsoleApp = {
@@ -1418,6 +1988,8 @@
     checkDbHealth,
     clearServerCache,
     applyBroadcastPreset,
+    openCropStudio,
+    resetServiceCardForm,
   };
 
   window.addEventListener('DOMContentLoaded', initConsole);

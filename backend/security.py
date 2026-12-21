@@ -203,6 +203,38 @@ def clean_drive_url(url):
     return url
 
 
+ALLOWED_DATA_IMAGE_MIMES = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
+
+
+def validate_data_image_uri(data_uri, max_chars=2_400_000):
+    """Validate an uploaded canvas-cropped data:image/...;base64,... string (no SVG)."""
+    if not data_uri or not isinstance(data_uri, str):
+        return None, None
+    s = data_uri.strip()
+    if len(s) > max_chars:
+        return None, None
+    m = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$", s)
+    if not m:
+        return None, None
+    mime = m.group(1).lower()
+    if mime not in ALLOWED_DATA_IMAGE_MIMES:
+        return None, None
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    b64_clean = re.sub(r"\s+", "", m.group(2))
+    return f"data:{mime};base64,{b64_clean}", mime
+
+
+def normalize_media_url(url, media_type="image"):
+    """Clean image/video URLs safely while preserving YouTube/Drive video preview URLs cleanly."""
+    if not url or not isinstance(url, str):
+        return ""
+    u = url.strip()
+    if media_type == "video":
+        return u
+    return clean_drive_url(u)
+
+
 def validate_category(cat):
     if not cat or not isinstance(cat, str):
         return None
