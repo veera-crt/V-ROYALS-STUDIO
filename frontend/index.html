@@ -1035,12 +1035,16 @@
       const headline = promo.promo_title || `Limited Store Offer — ${discText}`;
       const msg = promo.promo_message || `Apply code ${promo.code} at checkout for instant savings on production source kits & security builds.`;
 
+      const ctaHref = promo.applicable_product_id
+        ? `project-details.html?id=${encodeURIComponent(promo.applicable_product_id)}`
+        : 'projects.html';
       wrap.style.display = 'block';
       wrap.innerHTML = `
         <div class="promo-showcase-banner reveal visible">
           <div>
             <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;margin-bottom:0.65rem;">
               <span class="badge badge-gold">LIMITED OFFER · ${esc(discText)}</span>
+              ${promo.applicable_product_title ? `<span class="badge badge-green">Valid on: ${esc(promo.applicable_product_title)}</span>` : '<span class="badge badge-muted">Valid on All Products</span>'}
               ${promo.min_order_amount > 0 ? `<span class="badge badge-muted">Min Order ${cur}${Number(promo.min_order_amount).toFixed(0)}</span>` : ''}
             </div>
             <h3 style="margin:0 0 0.45rem;font-size:clamp(1.25rem,2.4vw,1.7rem);">${esc(headline)}</h3>
@@ -1052,7 +1056,7 @@
               </div>
               <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
                 <button type="button" class="btn btn-primary btn-sm" id="promo-copy-btn">Copy Code</button>
-                <a href="projects.html" class="btn btn-ghost btn-sm">Shop Store →</a>
+                <a href="${esc(ctaHref)}" class="btn btn-ghost btn-sm">${promo.applicable_product_title ? 'View Product →' : 'Shop Store →'}</a>
               </div>
             </div>
           </div>

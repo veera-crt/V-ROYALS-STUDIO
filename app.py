@@ -1146,7 +1146,26 @@ def get_single_product(product_id):
     return jsonify(data)
 
 
-def _evaluate_coupon(code_raw, base_price):
+def _compute_order_totals(base_price, discount_amount, tax_rate):
+    """Single source of truth for checkout totals in INR + integer paise."""
+    base_clean = round(max(0.0, float(base_price)), 2)
+    disc_clean = round(min(base_clean, max(0.0, float(discount_amount))), 2)
+    taxable = round(max(0.0, base_clean - disc_clean), 2)
+    tax = round(taxable * (float(tax_rate) / 100.0), 2) if taxable > 0 else 0.0
+    total = round(taxable + tax, 2)
+    amount_paise = int(round(total * 100))
+    return {
+        "base_price": base_clean,
+        "discount_amount": disc_clean,
+        "taxable_amount": taxable,
+        "tax_amount": tax,
+        "total_amount": total,
+        "amount_paise": amount_paise,
+        "is_free": amount_paise == 0,
+    }
+
+
+def _evaluate_coupon(code_raw, base_price, product_id=None):
     if not code_raw or not isinstance(code_raw, str):
         return None, 0.0, "No coupon provided."
     code = clean_text(code_raw, 50).upper()
@@ -1162,6 +1181,14 @@ def _evaluate_coupon(code_raw, base_price):
     used_count = int(coupon.get("used_count") or 0)
     if max_uses > 0 and used_count >= max_uses:
         return None, 0.0, "Promo code usage limit reached."
+
+    restricted_pid = coupon.get("applicable_product_id")
+    if restricted_pid is not None:
+        if product_id is None or int(product_id) != int(restricted_pid):
+            prod_row = execute_query("SELECT title FROM store_products WHERE id = %s", (restricted_pid,), fetch_one=True)
+            prod_name = prod_row["title"] if prod_row else "a specific product"
+            return None, 0.0, f'This promo code is only valid for "{prod_name}".'
+
     min_order = float(coupon.get("min_order_amount") or 0)
     if base_price < min_order:
         return None, 0.0, f"Minimum order value of ₹{min_order:.0f} required for this code."
@@ -1190,21 +1217,18 @@ def validate_coupon_endpoint():
         return jsonify({"error": "Product not found."}), 404
 
     base_price = float(product["sale_price"]) if product.get("sale_price") is not None else float(product["price"])
-    coupon, discount, err = _evaluate_coupon(code, base_price)
+    coupon, discount, err = _evaluate_coupon(code, base_price, product_id=product_id)
     if err:
         return jsonify({"error": err}), 400
 
     cfg = get_site_configs(public_only=True)
     tax_rate = float(cfg.get("tax_rate_percent", 12))
-    taxable = max(0.0, base_price - discount)
-    tax = round(taxable * (tax_rate / 100.0), 2)
-    total = round(taxable + tax, 2)
+    totals = _compute_order_totals(base_price, discount, tax_rate)
     return jsonify({
         "valid": True,
         "code": coupon["code"],
-        "discount_amount": discount,
-        "tax_amount": tax,
-        "total_amount": total,
+        "applicable_product_id": encrypt_id(coupon["applicable_product_id"]) if coupon.get("applicable_product_id") else None,
+        **totals,
     })
 
 
@@ -1213,9 +1237,6 @@ def validate_coupon_endpoint():
 @login_required
 @rate_limit(limit=10, period=60)
 def payment_create_order():
-    if not razorpay_client:
-        return jsonify({"error": "Payment gateway is not configured on the server."}), 500
-
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid request body"}), 400
@@ -1242,20 +1263,114 @@ def payment_create_order():
 
     coupon_raw = data.get("coupon_code")
     if coupon_raw and str(coupon_raw).strip():
-        coupon, discount_amount, c_err = _evaluate_coupon(str(coupon_raw), base_price)
+        coupon, discount_amount, c_err = _evaluate_coupon(str(coupon_raw), base_price, product_id=product_id)
         if c_err:
             return jsonify({"error": c_err}), 400
         applied_code = coupon["code"]
 
     cfg = get_site_configs(public_only=True)
     tax_rate = float(cfg.get("tax_rate_percent", 12))
-    taxable = max(1.0, base_price - discount_amount)
-    tax = round(taxable * (tax_rate / 100.0), 2)
-    total_price = round(taxable + tax, 2)
-    amount_paise = round(total_price * 100)
+    totals = _compute_order_totals(base_price, discount_amount, tax_rate)
+    tax = totals["tax_amount"]
+    total_price = totals["total_amount"]
+    amount_paise = totals["amount_paise"]
 
-    if amount_paise <= 0:
-        return jsonify({"error": "Invalid payable amount"}), 400
+    # Handle verified 100%-discounted ₹0.00 orders without charging ₹1.12 on Razorpay
+    if amount_paise == 0:
+        if not applied_code:
+            return jsonify({"error": "Zero-amount checkout requires a valid promo code."}), 400
+        redeemed = execute_returning(
+            """
+            UPDATE coupons
+            SET used_count = COALESCE(used_count, 0) + 1
+            WHERE UPPER(code) = UPPER(%s)
+              AND is_active = TRUE
+              AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+              AND (max_uses = 0 OR used_count < max_uses)
+            RETURNING code
+            """,
+            (applied_code,),
+        )
+        if not redeemed:
+            return jsonify({"error": "Promo code usage limit reached or expired."}), 400
+
+        free_order_id = f"FREE-P{product_id}-U{current_user.id}-{secrets.token_hex(4).upper()}"
+        free_pay_id = f"PROMO-{applied_code[:16]}-{secrets.token_hex(3).upper()}"
+        order_row = execute_returning(
+            """
+            INSERT INTO payments (
+                user_id, user_email, product_id, product_title,
+                razorpay_order_id, razorpay_payment_id, base_amount, discount_amount, tax_amount,
+                amount, currency, coupon_code, status, notes
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 0, 0, 'INR', %s, 'captured', %s)
+            RETURNING id
+            """,
+            (
+                current_user.id,
+                current_user.email,
+                product_id,
+                product["title"],
+                free_order_id,
+                free_pay_id,
+                totals["base_price"],
+                totals["discount_amount"],
+                applied_code,
+                f"100% promo redemption ({applied_code})",
+            ),
+        )
+        execute_query(
+            "INSERT INTO user_reels (user_id, title, drive_link, guide_link, notes) VALUES (%s, %s, %s, %s, %s)",
+            (
+                current_user.id,
+                product["title"],
+                product.get("source_code_link") or "",
+                product.get("guide_link"),
+                f"Claimed free via promo {applied_code}",
+            ),
+        )
+        db_cache.delete(f"user_reels_{current_user.id}")
+        execute_query(
+            "UPDATE store_products SET downloads_count = COALESCE(downloads_count, 0) + 1 WHERE id = %s",
+            (product_id,),
+        )
+        _clear_store_caches()
+        log_audit(current_user, "payment_free_promo_unlocked", "payment", order_row["id"] if order_row else None, f"Promo {applied_code} unlocked {product['title']} for ₹0.00")
+
+        auto_inv = str(get_config_value("auto_invoice_email", "true")).lower() in ("true", "1", "yes")
+        if auto_inv and current_user.email and order_row:
+            inv_ok, _ = send_invoice_email(
+                current_user.email,
+                current_user.full_name,
+                product["title"],
+                totals["base_price"],
+                totals["discount_amount"],
+                0.0,
+                0.0,
+                free_pay_id,
+                free_order_id,
+                _public_base_url(),
+                currency=cfg.get("currency_symbol", "₹"),
+                tax_rate=tax_rate,
+            )
+            if inv_ok:
+                execute_query("UPDATE payments SET invoice_sent = TRUE WHERE id = %s", (order_row["id"],))
+
+        return jsonify({
+            "free_order": True,
+            "success": True,
+            "order_id": free_order_id,
+            "amount": 0,
+            "redirect": "my-reels.html",
+            "message": f"Promo {applied_code} applied! Unlocked {product['title']} in your Client Vault.",
+        })
+
+    if amount_paise < 100:
+        return jsonify({
+            "error": f"Razorpay requires a minimum payable amount of ₹1.00 (current total is ₹{total_price:.2f})."
+        }), 400
+
+    if not razorpay_client:
+        return jsonify({"error": "Payment gateway is not configured on the server."}), 500
 
     try:
         order_receipt = f"vrs_p{product_id}_u{current_user.id}_{int(time.time())}"
@@ -2168,7 +2283,15 @@ def manage_review_delete(rev_id):
 @login_required
 @manager_required
 def manage_coupons():
-    rows = execute_query("SELECT * FROM coupons ORDER BY created_at DESC", fetch=True) or []
+    rows = execute_query(
+        """
+        SELECT c.*, sp.title AS applicable_product_title
+        FROM coupons c
+        LEFT JOIN store_products sp ON c.applicable_product_id = sp.id
+        ORDER BY c.created_at DESC
+        """,
+        fetch=True,
+    ) or []
     return jsonify([
         {
             "id": r["id"],
@@ -2182,6 +2305,8 @@ def manage_coupons():
             "promo_title": r.get("promo_title") or "",
             "promo_message": r.get("promo_message") or "",
             "is_featured": bool(r.get("is_featured", True)),
+            "applicable_product_id": encrypt_id(r["applicable_product_id"]) if r.get("applicable_product_id") else None,
+            "applicable_product_title": r.get("applicable_product_title") or "",
             "is_active": bool(r.get("is_active", True)),
         }
         for r in rows
@@ -2209,6 +2334,20 @@ def manage_coupon_save():
     promo_title = clean_text(data.get("promo_title"), 140) or None
     promo_message = clean_text(data.get("promo_message"), 500) or None
 
+    applicable_product_id = None
+    raw_prod = data.get("applicable_product_id")
+    if raw_prod is not None and str(raw_prod).strip():
+        prod_str = str(raw_prod).strip()
+        resolved_pid = decrypt_id(prod_str)
+        if resolved_pid is None and prod_str.isdigit():
+            resolved_pid = int(prod_str)
+        if resolved_pid is None:
+            return jsonify({"error": "Invalid applicable product selection."}), 400
+        exists_prod = execute_query("SELECT id FROM store_products WHERE id = %s", (resolved_pid,), fetch_one=True)
+        if not exists_prod:
+            return jsonify({"error": "Selected applicable product does not exist."}), 400
+        applicable_product_id = int(exists_prod["id"])
+
     if not code or len(code) < 3 or not code.isalnum():
         return jsonify({"error": "Coupon code must be 3–50 alphanumeric characters."}), 400
     if dtype not in ("percent", "flat"):
@@ -2228,8 +2367,11 @@ def manage_coupon_save():
 
     execute_query(
         """
-        INSERT INTO coupons (code, discount_type, discount_value, min_order_amount, max_uses, expires_at, promo_title, promo_message, is_featured, is_active, created_by)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO coupons (
+            code, discount_type, discount_value, min_order_amount, max_uses,
+            expires_at, promo_title, promo_message, is_featured, applicable_product_id, is_active, created_by
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (code) DO UPDATE SET
             discount_type = EXCLUDED.discount_type,
             discount_value = EXCLUDED.discount_value,
@@ -2239,12 +2381,13 @@ def manage_coupon_save():
             promo_title = EXCLUDED.promo_title,
             promo_message = EXCLUDED.promo_message,
             is_featured = EXCLUDED.is_featured,
+            applicable_product_id = EXCLUDED.applicable_product_id,
             is_active = EXCLUDED.is_active
         """,
-        (code, dtype, dval, min_order, max_uses, expires_at, promo_title, promo_message, is_featured, is_active, current_user.id),
+        (code, dtype, dval, min_order, max_uses, expires_at, promo_title, promo_message, is_featured, applicable_product_id, is_active, current_user.id),
     )
     db_cache.delete("homepage_showcase")
-    log_audit(current_user, "coupon_saved", "coupon", code, f"{dtype}:{dval}")
+    log_audit(current_user, "coupon_saved", "coupon", code, f"{dtype}:{dval}:prod={applicable_product_id or 'all'}")
     return jsonify({"success": True})
 
 
@@ -3507,14 +3650,16 @@ def get_homepage_showcase():
 
     promo_rows = execute_query(
         """
-        SELECT code, discount_type, discount_value, min_order_amount, max_uses, used_count,
-               expires_at, promo_title, promo_message
-        FROM coupons
-        WHERE is_active = TRUE
-          AND COALESCE(is_featured, TRUE) = TRUE
-          AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
-          AND (max_uses = 0 OR used_count < max_uses)
-        ORDER BY expires_at ASC NULLS LAST, created_at DESC
+        SELECT c.code, c.discount_type, c.discount_value, c.min_order_amount, c.max_uses, c.used_count,
+               c.expires_at, c.promo_title, c.promo_message, c.applicable_product_id,
+               sp.title AS applicable_product_title
+        FROM coupons c
+        LEFT JOIN store_products sp ON c.applicable_product_id = sp.id
+        WHERE c.is_active = TRUE
+          AND COALESCE(c.is_featured, TRUE) = TRUE
+          AND (c.expires_at IS NULL OR c.expires_at > CURRENT_TIMESTAMP)
+          AND (c.max_uses = 0 OR c.used_count < c.max_uses)
+        ORDER BY c.expires_at ASC NULLS LAST, c.created_at DESC
         LIMIT 6
         """,
         fetch=True,
@@ -3528,6 +3673,8 @@ def get_homepage_showcase():
             "expires_at": pr["expires_at"].isoformat() if pr.get("expires_at") else None,
             "promo_title": pr.get("promo_title") or "",
             "promo_message": pr.get("promo_message") or "",
+            "applicable_product_id": encrypt_id(pr["applicable_product_id"]) if pr.get("applicable_product_id") else None,
+            "applicable_product_title": pr.get("applicable_product_title") or "",
         }
         for pr in promo_rows
     ]

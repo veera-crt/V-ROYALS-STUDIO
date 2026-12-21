@@ -452,6 +452,7 @@ CREATE TABLE IF NOT EXISTS coupons (
     promo_title VARCHAR(140),
     promo_message TEXT,
     is_featured BOOLEAN DEFAULT TRUE,
+    applicable_product_id INTEGER REFERENCES store_products(id) ON DELETE CASCADE,
     is_active BOOLEAN DEFAULT TRUE,
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -459,7 +460,8 @@ CREATE TABLE IF NOT EXISTS coupons (
 ALTER TABLE coupons
     ADD COLUMN IF NOT EXISTS promo_title VARCHAR(140),
     ADD COLUMN IF NOT EXISTS promo_message TEXT,
-    ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT TRUE;
+    ADD COLUMN IF NOT EXISTS is_featured BOOLEAN DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS applicable_product_id INTEGER REFERENCES store_products(id) ON DELETE CASCADE;
 
 CREATE TABLE IF NOT EXISTS service_cards (
     id SERIAL PRIMARY KEY,
@@ -582,6 +584,7 @@ def ensure_database_schema(seed_defaults=False):
                     "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='email_subscribed') "
                     "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='store_products' AND column_name='gallery_json') "
                     "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='coupons' AND column_name='promo_message') "
+                    "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='coupons' AND column_name='applicable_product_id') "
                     "AND EXISTS(SELECT 1 FROM site_configs LIMIT 1)"
                 )
                 row = cur.fetchone()

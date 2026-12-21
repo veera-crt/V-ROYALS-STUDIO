@@ -443,8 +443,11 @@
 
       const accessSel = document.getElementById('access-project');
       const moSel = document.getElementById('mo-product');
+      const cpSel = document.getElementById('cp-product');
+      const cpPrevVal = cpSel ? cpSel.value : '';
       accessSel.innerHTML = '<option value="">-- Choose Product --</option>';
       moSel.innerHTML = '<option value="">-- Custom Service / Deal --</option>';
+      if (cpSel) cpSel.innerHTML = '<option value="">All Store Products (Site-Wide)</option>';
 
       storeProducts.forEach(p => {
         const tr = document.createElement('tr');
@@ -478,7 +481,15 @@
         opt2.value = p.id;
         opt2.textContent = `${dec()(p.title)} (${fmtMoney(p.sale_price)})`;
         moSel.appendChild(opt2);
+
+        if (cpSel) {
+          const opt3 = document.createElement('option');
+          opt3.value = p.id;
+          opt3.textContent = `${dec()(p.title)} (${fmtMoney(p.sale_price)})`;
+          cpSel.appendChild(opt3);
+        }
       });
+      if (cpSel && cpPrevVal) cpSel.value = cpPrevVal;
     } catch (e) {}
   }
 
@@ -741,11 +752,14 @@
       const tbody = document.getElementById('coupons-tbody');
       tbody.innerHTML = '';
       if (!coupons.length) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No promo coupons created yet.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);">No promo coupons created yet.</td></tr>';
         return;
       }
       coupons.forEach(c => {
         const expText = c.expires_at ? new Date(c.expires_at).toLocaleString() : 'No expiry';
+        const scopeBadge = c.applicable_product_title
+          ? `<span class="badge badge-gold">Only: ${esc()(c.applicable_product_title)}</span>`
+          : '<span class="badge badge-muted">All Products</span>';
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td>
@@ -754,13 +768,32 @@
             ${c.promo_message ? `<div style="font-size:0.72rem;color:var(--muted);max-width:220px;white-space:normal;">${esc()(c.promo_message)}</div>` : ''}
           </td>
           <td class="mono">${c.discount_type === 'percent' ? `${c.discount_value}%` : fmtMoney(c.discount_value)}</td>
+          <td>${scopeBadge}</td>
           <td class="mono">${fmtMoney(c.min_order_amount)}<div style="font-size:0.7rem;color:var(--muted);">${esc()(expText)}</div></td>
           <td class="mono">${c.used_count} / ${c.max_uses === 0 ? '∞' : c.max_uses}</td>
           <td>
             <span class="badge ${c.is_active ? 'badge-green' : 'badge-muted'}">${c.is_active ? 'ACTIVE' : 'INACTIVE'}</span>
             ${c.is_featured ? '<div style="margin-top:4px;"><span class="badge badge-gold">SHOWCASE</span></div>' : ''}
           </td>
-          <td><button type="button" class="btn btn-danger btn-sm cp-del-btn">Delete</button></td>`;
+          <td>
+            <div style="display:flex;gap:0.4rem;">
+              <button type="button" class="btn btn-ghost btn-sm cp-edit-btn">Edit</button>
+              <button type="button" class="btn btn-danger btn-sm cp-del-btn">Delete</button>
+            </div>
+          </td>`;
+        tr.querySelector('.cp-edit-btn').addEventListener('click', () => {
+          document.getElementById('cp-code').value = c.code;
+          document.getElementById('cp-type').value = c.discount_type;
+          document.getElementById('cp-value').value = c.discount_value;
+          document.getElementById('cp-min').value = c.min_order_amount || 0;
+          document.getElementById('cp-max').value = c.max_uses || 0;
+          document.getElementById('cp-exp').value = c.expires_at ? c.expires_at.slice(0, 16) : '';
+          if (document.getElementById('cp-product')) document.getElementById('cp-product').value = c.applicable_product_id || '';
+          if (document.getElementById('cp-title')) document.getElementById('cp-title').value = dec()(c.promo_title || '');
+          if (document.getElementById('cp-message')) document.getElementById('cp-message').value = dec()(c.promo_message || '');
+          if (document.getElementById('cp-featured')) document.getElementById('cp-featured').checked = c.is_featured !== false;
+          document.getElementById('coupon-form').scrollIntoView({ behavior: 'smooth' });
+        });
         tr.querySelector('.cp-del-btn').addEventListener('click', async () => {
           const r = await fetch(`/api/manage/coupons/delete/${c.id}`, { method: 'POST' });
           if (r.ok) { toast('Coupon deleted.', 'success'); loadCoupons(); if (isAdmin) loadBroadcastOverview(); }
@@ -1294,6 +1327,7 @@
           min_order_amount: parseFloat(document.getElementById('cp-min').value || 0),
           max_uses: parseInt(document.getElementById('cp-max').value || 0, 10),
           expires_at: document.getElementById('cp-exp').value,
+          applicable_product_id: document.getElementById('cp-product')?.value || '',
           promo_title: document.getElementById('cp-title')?.value.trim() || '',
           promo_message: document.getElementById('cp-message')?.value.trim() || '',
           is_featured: document.getElementById('cp-featured') ? document.getElementById('cp-featured').checked : true,

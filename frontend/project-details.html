@@ -242,30 +242,57 @@
       const basePrice = Number(p.sale_price) || 0;
       const originalBase = Number(p.original_price) || basePrice;
       const mult = 1 + taxPct / 100;
+      const buyBtn = document.getElementById('buy-btn');
 
-      function updatePriceDisplay(discountAmt = 0) {
-        const taxable = Math.max(0, basePrice - discountAmt);
-        const tax = taxable * (taxPct / 100);
-        const total = taxable + tax;
-        document.getElementById('product-price').textContent = `${cur}${Math.round(total).toLocaleString()}`;
-        document.getElementById('breakdown-base').textContent = `${cur}${basePrice.toFixed(2)}`;
+      function fmtExact(val) {
+        const num = Number(val || 0);
+        const rounded = Math.round(num * 100) / 100;
+        return Number.isInteger(rounded) ? rounded.toLocaleString() : rounded.toFixed(2);
+      }
+
+      let currentTotalPaise = Math.round(basePrice * mult * 100);
+
+      function updatePriceDisplay(discountOrTotals = 0) {
+        let bVal, discAmt, tax, total;
+        if (discountOrTotals && typeof discountOrTotals === 'object') {
+          bVal = Number(discountOrTotals.base_price ?? basePrice);
+          discAmt = Number(discountOrTotals.discount_amount || 0);
+          tax = Number(discountOrTotals.tax_amount || 0);
+          total = Number(discountOrTotals.total_amount || 0);
+          currentTotalPaise = Number(discountOrTotals.amount_paise ?? Math.round(total * 100));
+        } else {
+          bVal = Math.round(basePrice * 100) / 100;
+          discAmt = Math.min(bVal, Math.max(0, Math.round(Number(discountOrTotals || 0) * 100) / 100));
+          const taxable = Math.max(0, Math.round((bVal - discAmt) * 100) / 100);
+          tax = taxable > 0 ? Math.round(taxable * (taxPct / 100) * 100) / 100 : 0;
+          total = Math.round((taxable + tax) * 100) / 100;
+          currentTotalPaise = Math.round(total * 100);
+        }
+
+        // Exact price consistency between top price, Total Payable breakdown, and Razorpay charge
+        document.getElementById('product-price').textContent = `${cur}${fmtExact(total)}`;
+        document.getElementById('breakdown-base').textContent = `${cur}${bVal.toFixed(2)}`;
         document.getElementById('breakdown-tax-pct').textContent = String(taxPct);
         document.getElementById('breakdown-tax').textContent = `${cur}${tax.toFixed(2)}`;
         document.getElementById('breakdown-total').textContent = `${cur}${total.toFixed(2)}`;
 
         const discRow = document.getElementById('breakdown-disc-row');
-        if (discountAmt > 0) {
+        if (discAmt > 0) {
           discRow.style.display = 'flex';
-          document.getElementById('breakdown-disc').textContent = `-${cur}${discountAmt.toFixed(2)}`;
+          document.getElementById('breakdown-disc').textContent = `-${cur}${discAmt.toFixed(2)}`;
         } else {
           discRow.style.display = 'none';
+        }
+
+        if (buyBtn && !buyBtn.dataset.owned && buyBtn.dataset.busy !== '1') {
+          buyBtn.textContent = currentTotalPaise === 0 ? 'Claim Free Access →' : 'Unlock Instant Access';
         }
       }
       updatePriceDisplay(0);
 
       const origEl = document.getElementById('product-original-price');
       if (basePrice < originalBase) {
-        origEl.textContent = `${cur}${Math.round(originalBase * mult).toLocaleString()}`;
+        origEl.textContent = `${cur}${fmtExact(Math.round(originalBase * mult * 100) / 100)}`;
         origEl.style.display = 'inline-block';
       }
 
@@ -293,10 +320,10 @@
         }
       } catch (err) {}
 
-      const buyBtn = document.getElementById('buy-btn');
       const askBtn = document.getElementById('ask-btn');
 
       if (isPurchased) {
+        buyBtn.dataset.owned = '1';
         document.getElementById('coupon-box').style.display = 'none';
         buyBtn.textContent = 'Download Package →';
         buyBtn.href = window.VRoyals.safeUrl(convertToDirectDownload(driveLink), 'my-reels.html');
@@ -321,7 +348,12 @@
         document.getElementById('apply-coupon-btn').addEventListener('click', async () => {
           const code = document.getElementById('coupon-input').value.trim().toUpperCase();
           const msgEl = document.getElementById('coupon-msg');
-          if (!code) return;
+          if (!code) {
+            appliedCouponCode = '';
+            msgEl.style.display = 'none';
+            updatePriceDisplay(0);
+            return;
+          }
           try {
             const cResp = await fetch('/api/store/validate-coupon', {
               method: 'POST',
@@ -333,8 +365,8 @@
             if (cResp.ok && cData.valid) {
               appliedCouponCode = cData.code;
               msgEl.style.color = 'var(--green)';
-              msgEl.textContent = `✓ Code ${cData.code} applied (-${cur}${Number(cData.discount_amount).toFixed(2)})`;
-              updatePriceDisplay(Number(cData.discount_amount));
+              msgEl.textContent = `✓ Code ${cData.code} applied (-${cur}${Number(cData.discount_amount).toFixed(2)})${cData.is_free ? ' — Free Unlock!' : ''}`;
+              updatePriceDisplay(cData);
             } else {
               appliedCouponCode = '';
               msgEl.style.color = '#f87171';
@@ -358,7 +390,7 @@
           const resetBtn = () => {
             buyBtn.dataset.busy = '0';
             buyBtn.style.opacity = '1';
-            buyBtn.textContent = 'Unlock Instant Access';
+            buyBtn.textContent = currentTotalPaise === 0 ? 'Claim Free Access →' : 'Unlock Instant Access';
           };
 
           try {
@@ -369,6 +401,13 @@
             });
             const orderData = await orderResp.json();
             if (!orderResp.ok) throw new Error(orderData.error || 'Failed to initiate payment.');
+
+            // Free 100%-promo checkout: already unlocked server-side with ₹0.00 order receipt
+            if (orderData.free_order) {
+              window.VRoyals.showToast(orderData.message || 'Promo applied! Unlocked in your Vault.', 'success');
+              setTimeout(() => { window.location.href = orderData.redirect || 'my-reels.html'; }, 750);
+              return;
+            }
 
             const options = {
               key: orderData.key_id,

@@ -824,6 +824,12 @@
             <div class="c-field"><label>Min Order (₹)</label><input type="number" step="0.01" id="cp-min" value="0"/></div>
             <div class="c-field"><label>Max Uses (0 = unlimited)</label><input type="number" id="cp-max" value="0"/></div>
             <div class="c-field"><label>Expires At (Countdown Timer)</label><input type="datetime-local" id="cp-exp"/></div>
+            <div class="c-field">
+              <label>Applicable Product (Optional)</label>
+              <select id="cp-product">
+                <option value="">All Store Products (Site-Wide)</option>
+              </select>
+            </div>
             <div class="c-field"><label>Showcase Headline (Optional)</label><input type="text" id="cp-title" maxlength="140" placeholder="e.g. Flash Studio Sale — Save Today"/></div>
             <div class="c-field" style="justify-content:flex-end;">
               <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;padding:0.65rem 0;">
@@ -846,6 +852,7 @@
             <tr>
               <th>Code</th>
               <th>Discount</th>
+              <th>Applies To</th>
               <th>Min Order</th>
               <th>Usage</th>
               <th>Status</th>
