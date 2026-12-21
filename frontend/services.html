@@ -39,8 +39,23 @@
       border: 1px solid var(--border-hi);
       box-shadow: var(--shadow-elevated);
       background: var(--surface);
+      position: relative;
     }
-    .sb-visual img { width: 100%; height: 100%; object-fit: cover; }
+    .sb-visual.vr-carousel {
+      aspect-ratio: 4/3;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border-hi);
+      box-shadow: var(--shadow-elevated);
+    }
+    .sb-visual img,
+    .sb-visual video,
+    .sb-visual iframe {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border: none;
+      display: block;
+    }
     .sb-features { list-style: none; display: flex; flex-direction: column; gap: 0.65rem; margin: 1.5rem 0; }
     .sb-features li { display: flex; align-items: flex-start; gap: 0.7rem; font-size: 0.94rem; color: var(--muted); }
     .sb-features li::before { content: '✓'; color: var(--accent); font-weight: 700; flex-shrink: 0; }
@@ -117,7 +132,7 @@
 <div class="container">
   <!-- 01 CYBERSECURITY -->
   <div class="service-block" id="cybersecurity">
-    <div class="sb-visual reveal"><img src="assets/images/service_cybersecurity.png" alt="Cybersecurity Services" loading="lazy"/></div>
+    <div class="sb-visual reveal" data-service-slug="cybersecurity"><img src="assets/images/service_cybersecurity.png" alt="Cybersecurity Services" loading="lazy"/></div>
     <div class="sb-info reveal">
       <div class="section-label">Service 01</div>
       <h2>Cybersecurity Services</h2>
@@ -136,7 +151,7 @@
 
   <!-- 02 WEB -->
   <div class="service-block reverse" id="web">
-    <div class="sb-visual reveal"><img src="assets/images/service_web.png" alt="Web Development" loading="lazy"/></div>
+    <div class="sb-visual reveal" data-service-slug="web"><img src="assets/images/service_web.png" alt="Web Development" loading="lazy"/></div>
     <div class="sb-info reveal">
       <div class="section-label">Service 02</div>
       <h2>Web Development</h2>
@@ -155,7 +170,7 @@
 
   <!-- 03 PROJECT DEVELOPMENT -->
   <div class="service-block" id="project">
-    <div class="sb-visual reveal"><img src="assets/images/service_project_dev.png" alt="Project Development" loading="lazy"/></div>
+    <div class="sb-visual reveal" data-service-slug="project"><img src="assets/images/service_project_dev.png" alt="Project Development" loading="lazy"/></div>
     <div class="sb-info reveal">
       <div class="section-label">Service 03</div>
       <h2>Project Development</h2>
@@ -171,6 +186,9 @@
       <a href="contact.html?service=Project%20Development" class="btn btn-primary">Start Scoping →</a>
     </div>
   </div>
+
+  <!-- EXTRA ADMIN/MANAGER-CREATED SERVICE CARDS -->
+  <div id="extra-services-container"></div>
 </div>
 
 <footer class="site-footer">
@@ -240,7 +258,77 @@
       console.error('Failed to load pricing:', err);
     }
   }
-  window.addEventListener('DOMContentLoaded', loadPricing);
+  async function loadServiceShowcase() {
+    try {
+      const resp = await fetch('/api/homepage-showcase?_t=' + Date.now(), { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const services = Array.isArray(data.services) ? data.services : [];
+      if (!services.length || !window.VRoyals || !window.VRoyals.mountMediaCarousel) return;
+
+      const coreSlugs = new Set(['cybersecurity', 'web', 'project']);
+      const matchedIds = new Set();
+
+      ['cybersecurity', 'web', 'project'].forEach(slug => {
+        const box = document.querySelector(`.sb-visual[data-service-slug="${slug}"]`);
+        if (!box) return;
+        const match = services.find(s => (s.slug || '').toLowerCase() === slug)
+          || services.find(s => (s.title || '').toLowerCase().includes(slug));
+        if (!match) return;
+        matchedIds.add(match.id);
+        const slides = Array.isArray(match.slides) && match.slides.length ? match.slides : [];
+        if (slides.length) {
+          window.VRoyals.mountMediaCarousel(box, slides, { alt: match.title });
+        }
+      });
+
+      const extraWrap = document.getElementById('extra-services-container');
+      if (extraWrap) {
+        extraWrap.innerHTML = '';
+        const esc = window.VRoyals.escapeHtml;
+        const extras = services.filter(s => !matchedIds.has(s.id) && !coreSlugs.has((s.slug || '').toLowerCase()));
+        extras.forEach((s, idx) => {
+          const block = document.createElement('div');
+          block.className = `service-block ${idx % 2 === 0 ? 'reverse' : ''}`;
+          block.id = (s.slug || `service-${s.id}`).replace(/[^a-z0-9-_]/gi, '');
+
+          const visual = document.createElement('div');
+          visual.className = 'sb-visual reveal visible';
+          if (Array.isArray(s.slides) && s.slides.length) {
+            window.VRoyals.mountMediaCarousel(visual, s.slides, { alt: s.title });
+          }
+
+          const info = document.createElement('div');
+          info.className = 'sb-info reveal visible';
+          info.innerHTML = `
+            <div class="section-label">${esc(s.badge_text || `Service 0${idx + 4}`)}</div>
+            <h2>${esc(s.title)}</h2>
+            <p>${esc(s.description)}</p>
+            <div style="margin-top:1.75rem;">
+              <a href="${esc(window.VRoyals.safeUrl(s.cta_url || 'contact.html', 'contact.html'))}" class="btn btn-primary">${esc(s.cta_label || 'Start Scoping →')}</a>
+            </div>
+          `;
+          block.appendChild(visual);
+          block.appendChild(info);
+          extraWrap.appendChild(block);
+        });
+      }
+    } catch (err) {
+      console.error('Failed to load service slideshows:', err);
+    }
+  }
+
+  document.querySelectorAll('.segmented-control .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.segmented-control .seg-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    });
+  });
+
+  window.addEventListener('DOMContentLoaded', () => {
+    loadPricing();
+    loadServiceShowcase();
+  });
 </script>
 </body>
 </html>

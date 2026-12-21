@@ -693,7 +693,8 @@
     <section id="tab-pricing" class="console-section">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.85rem;margin-bottom:1.25rem;">
         <h3 style="margin:0;">Service Packages &amp; Live Pricing</h3>
-        <div style="display:flex;gap:0.55rem;">
+        <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.switchTab('media'); setTimeout(() => document.getElementById('service-cards-media-list')?.scrollIntoView({ behavior: 'smooth' }), 60);">Manage Slides &amp; Videos →</button>
           <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.addNewPriceRow()">+ Add Service</button>
           <button type="button" class="btn btn-primary btn-sm" onclick="window.ConsoleApp.updateAllPrices()">Save All Changes</button>
         </div>
@@ -742,8 +743,13 @@
 
       <!-- 3. CORE SERVICES DYNAMIC CARDS & SLIDESHOWS -->
       <div class="panel-card">
-        <h3 style="margin-bottom:0.35rem;" id="svc-card-form-title">Core Services ("What We Do") — Dynamic Cards &amp; Slideshows</h3>
-        <p style="font-size:0.84rem;margin-bottom:1.1rem;">Add or edit Core Service cards and attach multiple images &amp; videos with <code>&lt; &gt;</code> slideshow navigation.</p>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:0.75rem;margin-bottom:1.1rem;">
+          <div>
+            <h3 style="margin-bottom:0.35rem;" id="svc-card-form-title">Core Services — Homepage &amp; Services Page (/services) Slideshows &amp; Videos</h3>
+            <p style="font-size:0.84rem;margin:0;">Every image &amp; video slide attached below powers the <code>&lt; &gt;</code> slideshow on <strong>both the Homepage</strong> and the <strong>Services page (<code>/services.html</code>)</strong>.</p>
+          </div>
+          <a href="services.html" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">Preview /services →</a>
+        </div>
         <form id="service-card-form" style="margin-bottom:1.5rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border);">
           <input type="hidden" id="sc-id"/>
           <div class="form-grid">

@@ -1675,7 +1675,7 @@
     document.getElementById('service-card-form').reset();
     document.getElementById('sc-cta-label').value = 'Explore Service →';
     document.getElementById('sc-cta-url').value = 'services.html';
-    document.getElementById('svc-card-form-title').textContent = 'Core Services ("What We Do") — Dynamic Cards & Slideshows';
+    document.getElementById('svc-card-form-title').textContent = 'Core Services — Homepage & Services Page (/services) Slideshows & Videos';
     document.getElementById('sc-submit-btn').textContent = 'Save Service Card';
     document.getElementById('sc-cancel-btn').style.display = 'none';
   }
@@ -1698,7 +1698,11 @@
       row.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:0.85rem;margin-bottom:0.85rem;">
           <div>
-            <h4 style="margin:0;">${esc()(sc.title)}</h4>
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <h4 style="margin:0;">${esc()(sc.title)}</h4>
+              <span class="badge badge-gold">HOME + /SERVICES</span>
+              <span class="badge badge-muted">${slides.length ? `${slides.length} SLIDE${slides.length > 1 ? 'S' : ''}` : 'DEFAULT IMAGE'}</span>
+            </div>
             <p style="font-size:0.82rem;margin:0.25rem 0 0;color:var(--muted);">${esc()(sc.description)}</p>
           </div>
           <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
@@ -1733,10 +1737,10 @@
       }
 
       row.querySelector('.sc-add-img').addEventListener('click', () => {
-        openCropStudio({ slotKey: 'service_card', refId: sc.id, aspect: 1.6, title: `${dec()(sc.title)} — Add Cropped Image Slide` });
+        openCropStudio({ slotKey: 'service_card', refId: sc.id, aspect: 4 / 3, title: `${dec()(sc.title)} — Add Cropped Image Slide (Home & /services)` });
       });
       row.querySelector('.sc-add-vid').addEventListener('click', () => {
-        openCropStudio({ slotKey: 'service_card', refId: sc.id, mode: 'url', title: `${dec()(sc.title)} — Add Video or Image URL` });
+        openCropStudio({ slotKey: 'service_card', refId: sc.id, mode: 'url', title: `${dec()(sc.title)} — Add Video or Image URL (Home & /services)` });
       });
       row.querySelector('.sc-edit-btn').addEventListener('click', () => editServiceCardForm(sc));
       row.querySelector('.sc-del-btn').addEventListener('click', async () => {
@@ -1784,7 +1788,12 @@
     cropCtx.img = null;
 
     document.getElementById('crop-modal-title').textContent = opts.title || 'Upload, Crop & Zoom Media';
-    document.getElementById('crop-aspect-select').value = String(cropCtx.aspect === 16 / 9 ? '1.7778' : (opts.aspect || '1.6'));
+    const aspectVal = Math.abs(cropCtx.aspect - 16 / 9) < 0.01 ? '1.7778'
+      : Math.abs(cropCtx.aspect - 4 / 3) < 0.01 ? '1.3333'
+      : Math.abs(cropCtx.aspect - 1.6) < 0.01 ? '1.6'
+      : Math.abs(cropCtx.aspect - 1) < 0.01 ? '1'
+      : '1.6';
+    document.getElementById('crop-aspect-select').value = aspectVal;
     document.getElementById('crop-zoom-range').value = '1';
     document.getElementById('crop-zoom-val').textContent = '1.00x';
     document.getElementById('crop-file-input').value = '';
