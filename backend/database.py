@@ -218,7 +218,7 @@ DEFAULT_SITE_CONFIGS = [
     ("tax_rate_percent", "12", "number", "commerce", "Tax / GST Rate (%)", "Applied automatically at Razorpay checkout and invoices.", True),
     ("currency_symbol", "₹", "string", "commerce", "Currency Symbol", "Currency prefix rendered across store, services, and analytics.", True),
     ("contact_email", "veeranpandian62@gmail.com", "string", "contact", "Primary Notification Email", "Receives verified contact form alerts.", False),
-    ("support_email", "support@vroyals.studio", "string", "contact", "Public Support Email", "Displayed in legal pages, invoices, and footer.", True),
+    ("instagram_handle", "@veerapandi_cybersecurity", "string", "social", "Support Instagram ID", "Displayed as the official support channel across Contact and legal pages.", True),
     ("instagram_url", "https://www.instagram.com/veerapandi_cybersecurity/", "string", "social", "Instagram URL", "Featured direct scoping link on Contact and Footer.", True),
     ("youtube_channel_name", "Cybersecurity with Veera", "string", "social", "YouTube Channel Name", "Official channel name displayed across Homepage, Contact, and YouTube Hub.", True),
     ("youtube_url", "https://www.youtube.com/channel/UCPUS-XlXHCF4PntvyV-WVKg", "string", "social", "YouTube Channel URL", "Official channel link across YouTube Hub and Footer.", True),

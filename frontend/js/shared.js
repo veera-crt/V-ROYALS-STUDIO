@@ -9,6 +9,7 @@
     hero_subheadline: 'Building secure, high-performance digital products and scalable systems — through engineering excellence and technical precision.',
     tax_rate_percent: 12,
     currency_symbol: '₹',
+    instagram_handle: '@veerapandi_cybersecurity',
     instagram_url: 'https://www.instagram.com/veerapandi_cybersecurity/',
     youtube_channel_name: 'Cybersecurity with Veera',
     youtube_url: 'https://www.youtube.com/channel/UCPUS-XlXHCF4PntvyV-WVKg',
