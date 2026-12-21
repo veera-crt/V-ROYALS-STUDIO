@@ -10,6 +10,7 @@
     tax_rate_percent: 12,
     currency_symbol: '₹',
     instagram_url: 'https://www.instagram.com/veerapandi_cybersecurity/',
+    youtube_channel_name: 'Cybersecurity with Veera',
     youtube_url: 'https://www.youtube.com/channel/UCPUS-XlXHCF4PntvyV-WVKg',
     github_url: 'https://github.com/veera-crt',
     twitter_url: 'https://x.com',
@@ -578,7 +579,7 @@
       { title: 'Home', sub: 'Studio showcase & live telemetry', href: 'index.html', badge: 'Page' },
       { title: 'Services & Quote Estimator', sub: 'Web, Project Dev & Cybersecurity packages', href: 'services.html', badge: 'Page' },
       { title: 'Digital Vault Store', sub: 'Full source code & security kits', href: 'projects.html', badge: 'Store' },
-      { title: 'YouTube Hub', sub: 'Veerapandi Tech tutorials & stats', href: 'youtube.html', badge: 'Media' },
+      { title: 'YouTube Hub', sub: `${cachedConfigs.youtube_channel_name || 'Cybersecurity with Veera'} tutorials & stats`, href: 'youtube.html', badge: 'Media' },
       { title: 'About Founder', sub: 'Meet Veerapandi & engineering stack', href: 'about.html', badge: 'About' },
       { title: 'Contact & Project Scoping', sub: 'Start a project or request security audit', href: 'contact.html', badge: 'Contact' },
     ];
@@ -724,7 +725,7 @@
     if (latestVideo && latestVideo.id && !box.dataset.loaded) {
       box.dataset.loaded = '1';
       const safeVid = encodeURIComponent(latestVideo.id);
-      box.innerHTML = `<iframe src="https://www.youtube.com/embed/${safeVid}" title="${escapeHtml(latestVideo.title || 'Veerapandi Tech Video')}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>`;
+      box.innerHTML = `<iframe src="https://www.youtube.com/embed/${safeVid}" title="${escapeHtml(latestVideo.title || `${cachedConfigs.youtube_channel_name || 'Cybersecurity with Veera'} Video`)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>`;
     } else if (!box.dataset.loaded) {
       box.innerHTML = `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0.75rem;padding:1.5rem;text-align:center;">
         <p style="font-size:0.9rem;">Watch our latest tutorials &amp; cybersecurity breakdowns on YouTube.</p>
@@ -769,7 +770,7 @@
     if (!grid) return;
     if (!token) {
       grid.innerHTML = '<div class="v-card" style="grid-column:1/-1;" id="yt-doll-slot"></div>';
-      renderMascotLoader(document.getElementById('yt-doll-slot'), 'Loading YouTube Feed...', 'Fetching latest uploads from Veerapandi Tech');
+      renderMascotLoader(document.getElementById('yt-doll-slot'), 'Loading YouTube Feed...', `Fetching latest uploads from ${cachedConfigs.youtube_channel_name || 'Cybersecurity with Veera'}`);
     }
     try {
       const url = token ? `/api/youtube/videos?pageToken=${encodeURIComponent(token)}` : '/api/youtube/videos';

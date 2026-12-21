@@ -1496,8 +1496,9 @@ def api_contact():
     )
 
     notify_email = get_config_value("contact_email", "veeranpandian62@gmail.com")
+    instagram_url = get_config_value("instagram_url", "https://www.instagram.com/veerapandi_cybersecurity/")
     alert_ok, alert_err = send_contact_alert_email(notify_email, name, email_addr, service, budget, msg)
-    send_contact_confirmation_email(email_addr, name, service)
+    send_contact_confirmation_email(email_addr, name, service, instagram_url=instagram_url)
 
     if not alert_ok and not inq:
         return jsonify({"error": f"Failed to send message: {alert_err}"}), 500

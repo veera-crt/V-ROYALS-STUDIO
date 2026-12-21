@@ -191,19 +191,28 @@ def send_contact_alert_email(admin_email, name, client_email, service, budget, m
     return send_email(admin_email, subject, text_body, html_body, email_type="contact_alert", reply_to=client_email)
 
 
-def send_contact_confirmation_email(recipient, name, service):
+def send_contact_confirmation_email(recipient, name, service, instagram_url="https://www.instagram.com/veerapandi_cybersecurity/"):
     subject = "We received your inquiry — V Royals Studio"
+    ig_link = (instagram_url or "https://www.instagram.com/veerapandi_cybersecurity/").strip()
     text_body = (
         f"Hi {name},\n\n"
         f"Thank you for reaching out to V Royals Studio regarding {service or 'your project'}.\n"
-        f"Our team has logged your inquiry and will reply within 24 hours.\n\n"
+        f"Our team has logged your inquiry and will reply within 24 hours.\n"
+        f"Need a faster response (2-6h)? Message us directly on Instagram: {ig_link}\n\n"
         f"Best regards,\nV Royals Studio"
     )
     body_html = f"""
       <p>Hi {html.escape(name)},</p>
       <p>Thank you for contacting <strong>V Royals Studio</strong>. We've received your request for <strong style="color:#f5c518;">{html.escape(service or 'Digital Services')}</strong> and our team will respond within 24 hours.</p>
+      <p style="font-size:13px;color:#8a8a9a;">Need a faster 2–6 hour response? Reach out directly on Instagram (<a href="{html.escape(ig_link, quote=True)}" style="color:#f5c518;text-decoration:none;">@veerapandi_cybersecurity</a>).</p>
     """
-    html_body = _wrap_html_email("Inquiry Received", "Client Confirmation", body_html)
+    html_body = _wrap_html_email(
+        "Inquiry Received",
+        "Client Confirmation",
+        body_html,
+        cta_label="Message on Instagram (2–6h Reply)",
+        cta_url=ig_link,
+    )
     return send_email(recipient, subject, text_body, html_body, email_type="contact_confirmation")
 
 
