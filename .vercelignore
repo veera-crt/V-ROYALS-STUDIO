@@ -1,0 +1,9 @@
+.env
+my_keys.txt
+venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.git/
+scratch/
+*.log

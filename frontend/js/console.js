@@ -1,0 +1,1149 @@
+// console.js — Unified RBAC Operations Console for Admin & Manager roles
+(function () {
+  const esc = () => window.VRoyals.escapeHtml;
+  const dec = () => window.VRoyals.decodeEntities;
+  const toast = (m, t) => window.VRoyals.showToast(m, t);
+
+  let isAdmin = false;
+  let analyticsData = null;
+  let chartPeriod = 'daily';
+  let storeProducts = [];
+  let pricingList = [];
+  let usersList = [];
+  let ordersList = [];
+  let inquiriesList = [];
+  let configsList = [];
+  let currencySymbol = '₹';
+
+  function showTableLoader(tbodyId, cols, title = 'Loading from Neon DB...') {
+    const tbody = document.getElementById(tbodyId);
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="${cols}" style="padding:0;"><div class="table-doll-slot"></div></td></tr>`;
+    const slot = tbody.querySelector('.table-doll-slot');
+    if (slot && window.VRoyals && window.VRoyals.renderMascotLoader) {
+      window.VRoyals.renderMascotLoader(slot, title, 'Fetching live PostgreSQL records...');
+    }
+  }
+
+  // ── INIT & AUTH VERIFICATION (Authoritative server check) ──
+  async function initConsole() {
+    const gateLoader = document.getElementById('console-gate-loader');
+    if (gateLoader && window.VRoyals && window.VRoyals.renderMascotLoader) {
+      window.VRoyals.renderMascotLoader(gateLoader, 'Authenticating Staff Access...', 'Connecting to PostgreSQL & verifying RBAC role');
+    }
+    try {
+      const stResp = await fetch('/api/user/status');
+      const user = await stResp.json();
+      if (!user.logged_in) {
+        window.location.href = '/login?redirect=/admin';
+        return;
+      }
+      if (!user.is_manager && !user.is_admin) {
+        window.location.href = '/login?error=Staff permissions required';
+        return;
+      }
+
+      isAdmin = Boolean(user.is_admin || user.role === 'admin');
+      document.body.classList.add(isAdmin ? 'role-admin' : 'role-manager');
+
+      const badge = document.getElementById('role-badge');
+      const sub = document.getElementById('console-subtitle');
+      if (isAdmin) {
+        badge.textContent = 'ADMIN · FULL + MANAGER ACCESS';
+        badge.className = 'badge badge-gold';
+        sub.textContent = 'Executive Admin & Operations Suite';
+      } else {
+        badge.textContent = 'MANAGER · SALES & OPERATIONS';
+        badge.className = 'badge badge-green';
+        sub.textContent = 'Sales, Catalog & Client Operations';
+      }
+
+      document.getElementById('console-auth-gate').style.display = 'none';
+      document.getElementById('console-shell').style.display = 'grid';
+
+      const cfg = window.VRoyals.getConfigs();
+      if (cfg && cfg.currency_symbol) currencySymbol = cfg.currency_symbol;
+
+      bindConsoleEvents();
+      await refreshAll();
+    } catch (e) {
+      toast('Failed to authenticate console session.', 'error');
+    }
+  }
+
+  function switchTab(tabId) {
+    document.querySelectorAll('.console-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
+    document.querySelectorAll('.console-section').forEach(s => s.classList.toggle('active', s.id === `tab-${tabId}`));
+  }
+
+  async function refreshAll() {
+    const revWrap = document.getElementById('revenue-chart-wrap');
+    if (revWrap && !analyticsData && window.VRoyals.renderMascotLoader) {
+      const tooltip = document.getElementById('chart-tooltip');
+      const slot = document.createElement('div');
+      revWrap.innerHTML = '';
+      if (tooltip) revWrap.appendChild(tooltip);
+      revWrap.appendChild(slot);
+      window.VRoyals.renderMascotLoader(slot, 'Crunching Revenue Telemetry...', 'Aggregating orders, taxes, and sales velocity');
+    }
+
+    showTableLoader('orders-tbody', 8, 'Loading Sales & Orders...');
+    showTableLoader('inquiries-tbody', 6, 'Loading Client Inquiries...');
+    showTableLoader('store-tbody', 6, 'Loading Store Catalog...');
+    showTableLoader('pricing-tbody', 7, 'Loading Service Packages...');
+    showTableLoader('access-tbody', 5, 'Loading Vault Grants...');
+    showTableLoader('coupons-tbody', 6, 'Loading Promo Coupons...');
+    showTableLoader('reviews-tbody', 6, 'Loading Client Reviews...');
+
+    // Wave 1: Primary dashboard & storefront catalog
+    await Promise.allSettled([loadAnalytics(), loadPricing(), loadStore(), loadOrders()]);
+    // Wave 2: CRM, Vault, Coupons, Reviews, Users
+    await Promise.allSettled([loadInquiries(), loadUsers(), loadAccessGrants(), loadCoupons(), loadReviews()]);
+    // Wave 3: Admin-only configs & security logs
+    if (isAdmin) {
+      showTableLoader('email-logs-tbody', 5, 'Loading Email Delivery Logs...');
+      showTableLoader('audit-logs-tbody', 6, 'Loading Security Audit Trail...');
+      await Promise.allSettled([loadConfigs(), loadAuditLogs(), loadEmailLogs()]);
+    }
+  }
+
+  // ── 1. ANALYTICS & SVG REVENUE CHART ──
+  async function loadAnalytics() {
+    try {
+      const resp = await fetch('/api/manage/analytics');
+      if (!resp.ok) return;
+      analyticsData = await resp.json();
+      renderKPIs(analyticsData.kpis);
+      renderRevenueChart();
+      renderCategoryBreakdown(analyticsData.category_breakdown || []);
+      renderTopProducts(analyticsData.top_products || []);
+      renderRecentOrders(analyticsData.recent_orders || []);
+      document.getElementById('badge-orders').textContent = String(analyticsData.kpis.paid_orders || 0);
+      document.getElementById('badge-inquiries').textContent = String(analyticsData.kpis.open_inquiries || 0);
+    } catch (e) {}
+  }
+
+  function fmtMoney(n) {
+    return `${currencySymbol}${Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+  }
+
+  function renderKPIs(k) {
+    const grid = document.getElementById('kpi-grid');
+    if (!grid || !k) return;
+    const cards = [
+      { label: 'Gross Revenue', val: fmtMoney(k.gross_revenue), sub: `30d: ${fmtMoney(k.revenue_30d)} · Today: ${fmtMoney(k.revenue_today)}`, accent: true },
+      { label: 'Net Sales (Ex-Tax)', val: fmtMoney(k.net_revenue), sub: `Discounts given: ${fmtMoney(k.total_discounts)}` },
+      { label: 'Tax Collected', val: fmtMoney(k.total_tax), sub: 'Across captured & manual orders' },
+      { label: 'Paid Orders', val: String(k.paid_orders), sub: `Avg Order: ${fmtMoney(k.avg_order_value)} · Pending: ${k.pending_checkouts}` },
+      { label: 'Store Products', val: `${k.public_products} / ${k.total_products}`, sub: `${k.total_vault_grants} total vault unlocks` },
+      { label: 'Registered Users', val: String(k.total_users), sub: `+${k.new_users_30d} joined in last 30d` },
+      { label: 'Open Inquiries', val: String(k.open_inquiries), sub: `${k.total_inquiries} total contact leads` },
+      { label: 'Client Rating', val: `${Number(k.avg_rating || 5).toFixed(1)}★`, sub: `From ${k.total_reviews} verified reviews` },
+    ];
+    grid.innerHTML = cards.map(c => `
+      <div class="kpi-card">
+        <span class="kpi-label">${esc()(c.label)}</span>
+        <span class="kpi-val ${c.accent ? 'text-accent' : ''}">${esc()(c.val)}</span>
+        <span class="kpi-sub">${esc()(c.sub)}</span>
+      </div>`).join('');
+  }
+
+  function switchChartPeriod(period) {
+    chartPeriod = period;
+    document.querySelectorAll('[data-series]').forEach(b => b.classList.toggle('active', b.dataset.series === period));
+    document.getElementById('chart-period-caption').textContent =
+      period === 'daily' ? 'Last 30 days captured revenue' : 'Last 6 months captured revenue';
+    renderRevenueChart();
+  }
+
+  function renderRevenueChart() {
+    const wrap = document.getElementById('revenue-chart-wrap');
+    if (!wrap || !analyticsData) return;
+    const tooltip = document.getElementById('chart-tooltip');
+    const series = chartPeriod === 'daily' ? (analyticsData.daily_series || []) : (analyticsData.monthly_series || []);
+    if (!series.length) {
+      wrap.innerHTML = '<div style="padding:3rem;text-align:center;color:var(--muted);">No order telemetry yet.</div>';
+      return;
+    }
+
+    const w = 720;
+    const h = 215;
+    const padL = 46;
+    const padR = 16;
+    const padT = 18;
+    const padB = 30;
+    const maxVal = Math.max(100, ...series.map(d => Number(d.revenue || 0)));
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    const pts = series.map((d, i) => {
+      const x = padL + (series.length > 1 ? (i / (series.length - 1)) * plotW : plotW / 2);
+      const y = padT + plotH - (Number(d.revenue || 0) / maxVal) * plotH;
+      return { x, y, ...d };
+    });
+
+    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const areaPath = `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${padT + plotH} L${pts[0].x.toFixed(1)},${padT + plotH} Z`;
+
+    const gridLines = [0, 0.25, 0.5, 0.75, 1].map(f => {
+      const y = padT + plotH * (1 - f);
+      const v = Math.round(maxVal * f);
+      return `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+              <text x="${padL - 8}" y="${y + 4}" fill="#5a5a6a" font-size="10" text-anchor="end" font-family="Space Mono">${v >= 1000 ? (v / 1000).toFixed(1) + 'k' : v}</text>`;
+    }).join('');
+
+    const step = Math.max(1, Math.ceil(pts.length / 6));
+    const xLabels = pts.filter((_, i) => i % step === 0 || i === pts.length - 1).map(p =>
+      `<text x="${p.x}" y="${h - 8}" fill="#8a8a9a" font-size="10" text-anchor="middle" font-family="Space Mono">${esc()(p.label)}</text>`
+    ).join('');
+
+    const dots = pts.map((p, idx) => `
+      <circle cx="${p.x}" cy="${p.y}" r="4.5" fill="#f5c518" stroke="#050508" stroke-width="2"
+              class="chart-pt" data-idx="${idx}" style="cursor:pointer;"/>`).join('');
+
+    wrap.innerHTML = '';
+    wrap.appendChild(tooltip);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.style.width = '100%';
+    svg.style.height = '100%';
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="vrGoldGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f5c518" stop-opacity="0.38"/>
+          <stop offset="100%" stop-color="#f5c518" stop-opacity="0.0"/>
+        </linearGradient>
+      </defs>
+      ${gridLines}
+      <path d="${areaPath}" fill="url(#vrGoldGrad)"/>
+      <path d="${linePath}" fill="none" stroke="#f5c518" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      ${xLabels}
+      ${dots}`;
+    wrap.appendChild(svg);
+
+    svg.querySelectorAll('.chart-pt').forEach(dot => {
+      dot.addEventListener('mouseenter', e => {
+        const d = pts[Number(dot.dataset.idx)];
+        tooltip.innerHTML = `<strong>${esc()(d.label)}</strong><br>${fmtMoney(d.revenue)} · ${d.orders} order(s)`;
+        tooltip.style.display = 'block';
+        const rect = wrap.getBoundingClientRect();
+        tooltip.style.left = `${Math.min(rect.width - 140, Math.max(8, e.clientX - rect.left - 45))}px`;
+        tooltip.style.top = `${Math.max(4, e.clientY - rect.top - 50)}px`;
+      });
+      dot.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
+    });
+  }
+
+  function renderCategoryBreakdown(list) {
+    const el = document.getElementById('category-breakdown-list');
+    if (!el) return;
+    if (!list.length) { el.innerHTML = '<p style="font-size:0.85rem;">No category data available.</p>'; return; }
+    const totalRev = Math.max(1, list.reduce((s, r) => s + Number(r.revenue || 0), 0));
+    el.innerHTML = list.map(c => {
+      const pct = Math.round((Number(c.revenue || 0) / totalRev) * 100);
+      return `
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:0.86rem;">
+            <span style="font-weight:600;text-transform:uppercase;font-family:var(--font-mono);font-size:0.75rem;">${esc()(c.category)} <span style="color:var(--muted);">(${c.product_count} kits)</span></span>
+            <span class="mono text-accent">${fmtMoney(c.revenue)} · ${c.sales_count} sold</span>
+          </div>
+          <div class="cat-bar-track"><div class="cat-bar-fill" style="width:${Math.max(4, pct)}%;"></div></div>
+        </div>`;
+    }).join('');
+  }
+
+  function renderTopProducts(list) {
+    const el = document.getElementById('top-products-list');
+    if (!el) return;
+    if (!list.length) { el.innerHTML = '<p style="font-size:0.85rem;">No product sales recorded yet.</p>'; return; }
+    el.innerHTML = list.map((p, idx) => `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:0.65rem 0.85rem;background:var(--surface2);border-radius:10px;border:1px solid var(--border);">
+        <div style="display:flex;align-items:center;gap:0.65rem;">
+          <span class="badge badge-gold">#${idx + 1}</span>
+          <div>
+            <div style="font-weight:600;font-size:0.9rem;">${esc()(p.title)}</div>
+            <div style="font-size:0.75rem;color:var(--muted);">${p.sales_count} sale(s) · ${esc()(p.category)}</div>
+          </div>
+        </div>
+        <span class="mono text-accent" style="font-weight:700;">${fmtMoney(p.revenue)}</span>
+      </div>`).join('');
+  }
+
+  function renderRecentOrders(list) {
+    const el = document.getElementById('recent-orders-list');
+    if (!el) return;
+    if (!list.length) { el.innerHTML = '<p style="font-size:0.85rem;">No transactions yet.</p>'; return; }
+    el.innerHTML = list.map(o => {
+      const bClass = o.status === 'captured' || o.status === 'manual' ? 'badge-green' : o.status === 'refunded' ? 'badge-red' : 'badge-muted';
+      return `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:0.6rem 0.8rem;border-bottom:1px solid var(--border);gap:0.5rem;">
+          <div>
+            <div style="font-weight:600;font-size:0.88rem;">${esc()(o.product)}</div>
+            <div style="font-size:0.74rem;color:var(--muted);">${esc()(o.customer)} · ${o.created_at ? new Date(o.created_at).toLocaleDateString() : ''}</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="mono" style="font-weight:700;font-size:0.88rem;">${fmtMoney(o.amount)}</div>
+            <span class="badge ${bClass}" style="font-size:0.58rem;padding:0.15rem 0.5rem;">${esc()(o.status)}</span>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  // ── 2. SALES & ORDERS ──
+  async function loadOrders() {
+    try {
+      const resp = await fetch('/api/manage/orders');
+      if (!resp.ok) return;
+      ordersList = await resp.json();
+      renderOrdersTable();
+    } catch (e) {}
+  }
+
+  function renderOrdersTable() {
+    const tbody = document.getElementById('orders-tbody');
+    if (!tbody) return;
+    const q = (document.getElementById('orders-search').value || '').toLowerCase().trim();
+    const stFilter = document.getElementById('orders-status-filter').value;
+    const filtered = ordersList.filter(o => {
+      const stOk = !stFilter || o.status === stFilter;
+      const qOk = !q ||
+        (o.user_email || '').toLowerCase().includes(q) ||
+        (o.customer_name || '').toLowerCase().includes(q) ||
+        (o.product_title || '').toLowerCase().includes(q) ||
+        (o.razorpay_order_id || '').toLowerCase().includes(q);
+      return stOk && qOk;
+    });
+
+    if (!filtered.length) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--muted);">No orders match the current filter.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    filtered.forEach(o => {
+      const tr = document.createElement('tr');
+      const bCls = (o.status === 'captured' || o.status === 'manual') ? 'badge-green' : o.status === 'refunded' || o.status === 'failed' ? 'badge-red' : 'badge-muted';
+      tr.innerHTML = `
+        <td class="mono" style="font-size:0.78rem;">${o.created_at ? new Date(o.created_at).toLocaleString() : '-'}</td>
+        <td><div style="font-weight:600;">${esc()(o.customer_name)}</div><div style="font-size:0.75rem;color:var(--muted);">${esc()(o.user_email)}</div></td>
+        <td><div style="font-weight:600;">${esc()(o.product_title)}</div><div class="mono" style="font-size:0.72rem;color:var(--muted);">${esc()(o.razorpay_order_id)}</div></td>
+        <td class="mono" style="font-size:0.76rem;color:var(--muted);">Base ${fmtMoney(o.base_amount)}${o.discount_amount > 0 ? ` · Disc -${fmtMoney(o.discount_amount)}` : ''} · Tax ${fmtMoney(o.tax_amount)}</td>
+        <td class="mono text-accent" style="font-weight:700;">${fmtMoney(o.amount)}</td>
+        <td><span class="badge ${bCls}">${esc()(o.status)}</span></td>
+        <td><span class="badge ${o.invoice_sent ? 'badge-green' : 'badge-muted'}">${o.invoice_sent ? 'SENT' : 'PENDING'}</span></td>
+        <td>
+          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost btn-sm ord-resend-btn">Resend Invoice</button>
+            <select class="c-inline-input ord-status-sel" style="width:110px;padding:0.35rem 0.5rem;font-size:0.76rem;">
+              ${['captured','manual','created','refunded','failed'].map(s => `<option value="${s}" ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+            </select>
+          </div>
+        </td>`;
+      tr.querySelector('.ord-resend-btn').addEventListener('click', async ev => {
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        btn.textContent = 'Sending...';
+        const r = await fetch(`/api/manage/orders/${o.id}/resend-invoice`, { method: 'POST' });
+        const d = await r.json();
+        toast(r.ok ? (d.message || 'Invoice sent!') : (d.error || 'Failed'), r.ok ? 'success' : 'error');
+        btn.disabled = false;
+        btn.textContent = 'Resend Invoice';
+        if (r.ok) loadOrders();
+      });
+      tr.querySelector('.ord-status-sel').addEventListener('change', async ev => {
+        const newSt = ev.target.value;
+        const r = await fetch(`/api/manage/orders/${o.id}/status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: newSt })
+        });
+        if (r.ok) {
+          toast('Order status updated.', 'success');
+          loadOrders();
+          loadAnalytics();
+        } else {
+          toast('Failed to update status.', 'error');
+        }
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
+  function openManualOrderModal() {
+    document.getElementById('manual-order-modal').classList.add('open');
+  }
+
+  // ── 3. CLIENT INQUIRIES ──
+  async function loadInquiries() {
+    try {
+      const resp = await fetch('/api/manage/inquiries');
+      if (!resp.ok) return;
+      inquiriesList = await resp.json();
+      renderInquiriesTable();
+    } catch (e) {}
+  }
+
+  function renderInquiriesTable() {
+    const tbody = document.getElementById('inquiries-tbody');
+    if (!tbody) return;
+    const st = document.getElementById('inq-status-filter').value;
+    const rows = inquiriesList.filter(i => !st || i.status === st);
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No inquiries found.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = '';
+    rows.forEach(i => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><div style="font-weight:600;">${esc()(i.name)}</div><div style="font-size:0.76rem;color:var(--accent);">${esc()(i.email)}</div></td>
+        <td><div style="font-weight:600;">${esc()(i.service || 'General')}</div><div style="font-size:0.75rem;color:var(--muted);">${esc()(i.budget || 'Unset')}</div></td>
+        <td style="max-width:290px;white-space:normal;font-size:0.84rem;color:var(--muted);">${esc()(i.message)}</td>
+        <td>
+          <select class="c-inline-input inq-status-sel" style="width:125px;padding:0.35rem 0.5rem;font-size:0.78rem;">
+            ${['new','in_progress','quoted','closed'].map(s => `<option value="${s}" ${i.status === s ? 'selected' : ''}>${s.replace('_',' ')}</option>`).join('')}
+          </select>
+        </td>
+        <td class="mono" style="font-size:0.75rem;">${i.created_at ? new Date(i.created_at).toLocaleDateString() : '-'}</td>
+        <td><button type="button" class="btn btn-primary btn-sm inq-reply-btn">Reply Email</button></td>`;
+      tr.querySelector('.inq-status-sel').addEventListener('change', async ev => {
+        const r = await fetch(`/api/manage/inquiries/${i.id}/update`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: ev.target.value, admin_notes: i.admin_notes || '' })
+        });
+        if (r.ok) {
+          toast('Inquiry status updated.', 'success');
+          loadAnalytics();
+        }
+      });
+      tr.querySelector('.inq-reply-btn').addEventListener('click', () => {
+        document.getElementById('reply-inq-id').value = i.id;
+        document.getElementById('reply-client-meta').textContent = `To: ${dec()(i.name)} <${i.email}>`;
+        document.getElementById('reply-subject').value = `Re: ${dec()(i.service || 'Project Inquiry')} — V Royals Studio`;
+        document.getElementById('reply-message').value = '';
+        document.getElementById('reply-modal').classList.add('open');
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ── 4. STORE PRODUCTS ──
+  async function loadStore() {
+    try {
+      const resp = await fetch('/api/store?all=true');
+      if (!resp.ok) return;
+      storeProducts = await resp.json();
+      const tbody = document.getElementById('store-tbody');
+      tbody.innerHTML = '';
+
+      const accessSel = document.getElementById('access-project');
+      const moSel = document.getElementById('mo-product');
+      accessSel.innerHTML = '<option value="">-- Choose Product --</option>';
+      moSel.innerHTML = '<option value="">-- Custom Service / Deal --</option>';
+
+      storeProducts.forEach(p => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>
+            <div style="display:flex;align-items:center;gap:0.75rem;">
+              <img src="${esc()(window.VRoyals.safeUrl(p.thumbnail || 'assets/images/work_saas.png'))}" alt="" style="width:52px;height:34px;object-fit:cover;border-radius:6px;border:1px solid var(--border);"/>
+              <div><div style="font-weight:600;">${esc()(p.title)}</div><div style="font-size:0.74rem;color:var(--muted);">v${esc()(p.version || '1.0')}</div></div>
+            </div>
+          </td>
+          <td><span class="badge badge-gold">${esc()((p.category || '').toUpperCase())}</span></td>
+          <td><span class="badge ${p.is_public ? 'badge-green' : 'badge-muted'}">${p.is_public ? 'PUBLIC' : 'PRIVATE'}</span></td>
+          <td class="mono">${fmtMoney(p.sale_price)} ${p.sale_price < p.original_price ? `<span style="text-decoration:line-through;color:var(--muted);font-size:0.74rem;">${fmtMoney(p.original_price)}</span>` : ''}</td>
+          <td class="mono">${p.downloads_count || 0}</td>
+          <td>
+            <div style="display:flex;gap:0.4rem;">
+              <button type="button" class="btn btn-ghost btn-sm sp-edit-btn">Edit</button>
+              <button type="button" class="btn btn-danger btn-sm sp-del-btn">Delete</button>
+            </div>
+          </td>`;
+        tr.querySelector('.sp-edit-btn').addEventListener('click', () => editStoreProduct(p));
+        tr.querySelector('.sp-del-btn').addEventListener('click', () => deleteStoreProduct(p.id, p.title));
+        tbody.appendChild(tr);
+
+        const opt1 = document.createElement('option');
+        opt1.value = dec()(p.title);
+        opt1.textContent = dec()(p.title);
+        accessSel.appendChild(opt1);
+
+        const opt2 = document.createElement('option');
+        opt2.value = p.id;
+        opt2.textContent = `${dec()(p.title)} (${fmtMoney(p.sale_price)})`;
+        moSel.appendChild(opt2);
+      });
+    } catch (e) {}
+  }
+
+  function editStoreProduct(p) {
+    document.getElementById('store-item-id').value = p.id;
+    document.getElementById('store-title').value = dec()(p.title);
+    document.getElementById('store-category').value = p.category;
+    document.getElementById('store-price').value = p.original_price;
+    document.getElementById('store-sale-price').value = p.sale_price < p.original_price ? p.sale_price : '';
+    document.getElementById('store-thumbnail').value = p.thumbnail || '';
+    document.getElementById('store-tech').value = p.tech_stack || '';
+    document.getElementById('store-desc').value = dec()(p.description || '');
+    document.getElementById('store-source-link').value = p.source_code_link || '';
+    document.getElementById('store-guide-link').value = p.guide_link || '';
+    document.getElementById('store-demo-link').value = p.demo_url || '';
+    document.getElementById('store-badge').value = p.badge_text || '';
+    document.getElementById('store-version').value = p.version || '1.0';
+    document.getElementById('store-is-public').checked = Boolean(p.is_public);
+    document.getElementById('store-form-title').textContent = 'Edit Store Product';
+    document.getElementById('store-submit-btn').textContent = 'Update Product';
+    document.getElementById('store-cancel-btn').style.display = 'inline-flex';
+    document.getElementById('store-product-form').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function resetStoreForm() {
+    document.getElementById('store-item-id').value = '';
+    document.getElementById('store-product-form').reset();
+    document.getElementById('store-is-public').checked = true;
+    document.getElementById('store-version').value = '1.0';
+    document.getElementById('store-form-title').textContent = 'Add Store Product';
+    document.getElementById('store-submit-btn').textContent = 'Save Product';
+    document.getElementById('store-cancel-btn').style.display = 'none';
+  }
+
+  async function deleteStoreProduct(id, title) {
+    if (!confirm(`Delete "${dec()(title)}" from the store catalog?`)) return;
+    const r = await fetch(`/api/admin/store/delete/${encodeURIComponent(id)}`, { method: 'POST' });
+    const d = await r.json();
+    if (r.ok && d.success) {
+      toast('Product deleted.', 'success');
+      loadStore();
+      loadAnalytics();
+    } else toast(d.error || 'Delete failed', 'error');
+  }
+
+  // ── 5. SERVICE PRICING ──
+  async function loadPricing() {
+    try {
+      const resp = await fetch('/api/admin/pricing');
+      if (!resp.ok) return;
+      pricingList = await resp.json();
+      const tbody = document.getElementById('pricing-tbody');
+      tbody.innerHTML = '';
+
+      pricingList.forEach(p => {
+        const tr = document.createElement('tr');
+        tr.dataset.pid = p.id;
+        tr.innerHTML = `
+          <td><input type="text" class="c-inline-input pr-name" value="${esc()(p.service_name)}" style="min-width:170px;"/></td>
+          <td>
+            <select class="c-inline-input pr-cat" style="width:140px;">
+              ${['web','project','cybersecurity'].map(c => `<option value="${c}" ${p.category === c ? 'selected' : ''}>${c.toUpperCase()}</option>`).join('')}
+            </select>
+          </td>
+          <td><input type="number" step="0.01" class="c-inline-input pr-base" value="${p.base_price}" style="width:105px;"/></td>
+          <td><input type="number" step="0.01" class="c-inline-input pr-sale" value="${p.sale_price ?? ''}" placeholder="None" style="width:105px;"/></td>
+          <td><input type="text" class="c-inline-input pr-del" value="${esc()(p.delivery_time || '')}" placeholder="e.g. 5 Days" style="width:120px;"/></td>
+          <td><input type="checkbox" class="pr-active" ${p.is_active !== false ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--accent);"/></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:0.45rem;">
+              <button type="button" class="btn btn-primary btn-sm pr-save-btn">Save</button>
+              <button type="button" class="btn btn-danger btn-sm pr-del-btn">Del</button>
+            </div>
+          </td>`;
+        tr.querySelector('.pr-save-btn').addEventListener('click', () => saveSinglePrice(tr, p.id));
+        tr.querySelector('.pr-del-btn').addEventListener('click', () => deletePricing(p.id, p.service_name));
+        tbody.appendChild(tr);
+      });
+    } catch (e) {}
+  }
+
+  async function saveSinglePrice(tr, id) {
+    const payload = {
+      id,
+      service_name: tr.querySelector('.pr-name').value.trim(),
+      category: tr.querySelector('.pr-cat').value,
+      base_price: parseFloat(tr.querySelector('.pr-base').value),
+      sale_price: tr.querySelector('.pr-sale').value ? parseFloat(tr.querySelector('.pr-sale').value) : '',
+      delivery_time: tr.querySelector('.pr-del').value.trim(),
+      is_active: tr.querySelector('.pr-active').checked,
+    };
+    const r = await fetch('/api/admin/pricing/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    toast(r.ok && d.success ? 'Service pricing saved!' : (d.error || 'Update failed'), r.ok && d.success ? 'success' : 'error');
+  }
+
+  async function updateAllPrices() {
+    const updates = [];
+    document.querySelectorAll('#pricing-tbody tr[data-pid]').forEach(tr => {
+      updates.push({
+        id: Number(tr.dataset.pid),
+        service_name: tr.querySelector('.pr-name').value.trim(),
+        category: tr.querySelector('.pr-cat').value,
+        base_price: parseFloat(tr.querySelector('.pr-base').value),
+        sale_price: tr.querySelector('.pr-sale').value ? parseFloat(tr.querySelector('.pr-sale').value) : '',
+        delivery_time: tr.querySelector('.pr-del').value.trim(),
+        is_active: tr.querySelector('.pr-active').checked,
+      });
+    });
+    const r = await fetch('/api/admin/pricing/batch-update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates)
+    });
+    const d = await r.json();
+    toast(r.ok && d.success ? 'All pricing updated!' : (d.error || 'Batch update failed'), r.ok && d.success ? 'success' : 'error');
+  }
+
+  function addNewPriceRow() {
+    const tbody = document.getElementById('pricing-tbody');
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><input type="text" class="c-inline-input np-name" placeholder="New Service Name"/></td>
+      <td><select class="c-inline-input np-cat"><option value="web">WEB</option><option value="project">PROJECT</option><option value="cybersecurity">CYBERSECURITY</option></select></td>
+      <td><input type="number" class="c-inline-input np-base" placeholder="Base"/></td>
+      <td><input type="number" class="c-inline-input np-sale" placeholder="Sale"/></td>
+      <td><input type="text" class="c-inline-input np-del" placeholder="5 Days"/></td>
+      <td>—</td>
+      <td>
+        <div style="display:flex;gap:0.4rem;">
+          <button type="button" class="btn btn-primary btn-sm np-save">Add</button>
+          <button type="button" class="btn btn-ghost btn-sm np-cancel">✕</button>
+        </div>
+      </td>`;
+    tr.querySelector('.np-cancel').addEventListener('click', () => tr.remove());
+    tr.querySelector('.np-save').addEventListener('click', async () => {
+      const r = await fetch('/api/admin/pricing/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          service_name: tr.querySelector('.np-name').value.trim(),
+          category: tr.querySelector('.np-cat').value,
+          base_price: parseFloat(tr.querySelector('.np-base').value),
+          sale_price: tr.querySelector('.np-sale').value ? parseFloat(tr.querySelector('.np-sale').value) : '',
+          delivery_time: tr.querySelector('.np-del').value.trim(),
+        })
+      });
+      const d = await r.json();
+      if (r.ok && d.success) { toast('Service added!', 'success'); loadPricing(); }
+      else toast(d.error || 'Failed to add service', 'error');
+    });
+    tbody.prepend(tr);
+  }
+
+  async function deletePricing(id, name) {
+    if (!confirm(`Delete service "${dec()(name)}"?`)) return;
+    const r = await fetch(`/api/admin/pricing/delete/${id}`, { method: 'POST' });
+    if (r.ok) { toast('Service deleted.', 'success'); loadPricing(); }
+  }
+
+  // ── 6. VAULT ACCESS & USERS ──
+  async function loadUsers() {
+    try {
+      const resp = await fetch('/api/admin/users');
+      if (!resp.ok) return;
+      usersList = await resp.json();
+
+      const accessSel = document.getElementById('access-user');
+      const moSel = document.getElementById('mo-user');
+      accessSel.innerHTML = '<option value="">-- Choose User --</option>';
+      moSel.innerHTML = '<option value="">-- Select Registered Client --</option>';
+      usersList.forEach(u => {
+        const opt = document.createElement('option');
+        opt.value = u.id;
+        opt.textContent = `${u.email} (${dec()(u.full_name || 'User')})`;
+        accessSel.appendChild(opt);
+        moSel.appendChild(opt.cloneNode(true));
+      });
+      if (isAdmin) renderUsersTable();
+    } catch (e) {}
+  }
+
+  async function loadAccessGrants() {
+    try {
+      const resp = await fetch('/api/admin/access');
+      if (!resp.ok) return;
+      const grants = await resp.json();
+      const tbody = document.getElementById('access-tbody');
+      tbody.innerHTML = '';
+      if (!grants.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);">No vault access grants yet.</td></tr>';
+        return;
+      }
+      grants.forEach(g => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><div style="font-weight:600;">${esc()(g.full_name || 'User')}</div><div style="font-size:0.75rem;color:var(--muted);">${esc()(g.email)}</div></td>
+          <td><span class="badge badge-gold">${esc()(g.title)}</span></td>
+          <td>
+            <div style="display:flex;gap:0.65rem;font-size:0.82rem;">
+              <a href="${esc()(window.VRoyals.safeUrl(g.drive_link))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline;">Source ↗</a>
+              ${g.guide_link ? `<a href="${esc()(window.VRoyals.safeUrl(g.guide_link))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);text-decoration:underline;">Guide ↗</a>` : ''}
+            </div>
+          </td>
+          <td class="mono" style="font-size:0.78rem;">${g.created_at ? new Date(g.created_at).toLocaleDateString() : '-'}</td>
+          <td><button type="button" class="btn btn-danger btn-sm acc-revoke-btn">Revoke</button></td>`;
+        tr.querySelector('.acc-revoke-btn').addEventListener('click', async () => {
+          if (!confirm(`Revoke access to "${dec()(g.title)}" for ${g.email}?`)) return;
+          const r = await fetch(`/api/admin/access/revoke/${g.id}`, { method: 'POST' });
+          if (r.ok) { toast('Access revoked.', 'success'); loadAccessGrants(); }
+        });
+        tbody.appendChild(tr);
+      });
+    } catch (e) {}
+  }
+
+  // ── 7. COUPONS ──
+  async function loadCoupons() {
+    try {
+      const resp = await fetch('/api/manage/coupons');
+      if (!resp.ok) return;
+      const coupons = await resp.json();
+      const tbody = document.getElementById('coupons-tbody');
+      tbody.innerHTML = '';
+      if (!coupons.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No promo coupons created yet.</td></tr>';
+        return;
+      }
+      coupons.forEach(c => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td class="mono text-accent" style="font-weight:700;">${esc()(c.code)}</td>
+          <td class="mono">${c.discount_type === 'percent' ? `${c.discount_value}%` : fmtMoney(c.discount_value)}</td>
+          <td class="mono">${fmtMoney(c.min_order_amount)}</td>
+          <td class="mono">${c.used_count} / ${c.max_uses === 0 ? '∞' : c.max_uses}</td>
+          <td><span class="badge ${c.is_active ? 'badge-green' : 'badge-muted'}">${c.is_active ? 'ACTIVE' : 'INACTIVE'}</span></td>
+          <td><button type="button" class="btn btn-danger btn-sm cp-del-btn">Delete</button></td>`;
+        tr.querySelector('.cp-del-btn').addEventListener('click', async () => {
+          const r = await fetch(`/api/manage/coupons/delete/${c.id}`, { method: 'POST' });
+          if (r.ok) { toast('Coupon deleted.', 'success'); loadCoupons(); }
+        });
+        tbody.appendChild(tr);
+      });
+    } catch (e) {}
+  }
+
+  // ── 8. REVIEWS ──
+  async function loadReviews() {
+    try {
+      const resp = await fetch('/api/manage/reviews');
+      if (!resp.ok) return;
+      const reviews = await resp.json();
+      const tbody = document.getElementById('reviews-tbody');
+      tbody.innerHTML = '';
+      if (!reviews.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No reviews submitted yet.</td></tr>';
+        return;
+      }
+      reviews.forEach(r => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td style="font-weight:600;">${esc()(r.user_name || 'Client')}</td>
+          <td><span class="badge badge-gold">${esc()(r.item_name || 'Studio')}</span></td>
+          <td style="max-width:300px;white-space:normal;"><span class="text-accent">${'★'.repeat(r.rating || 5)}</span> · <span style="color:var(--muted);">${esc()(r.comment)}</span></td>
+          <td><button type="button" class="btn btn-ghost btn-sm rev-app-btn">${r.is_approved !== false ? '✓ Approved' : 'Hidden'}</button></td>
+          <td><button type="button" class="btn btn-ghost btn-sm rev-feat-btn">${r.is_featured ? '★ Featured' : 'Standard'}</button></td>
+          <td><button type="button" class="btn btn-danger btn-sm rev-del-btn">Delete</button></td>`;
+        tr.querySelector('.rev-app-btn').addEventListener('click', async () => {
+          await fetch(`/api/manage/reviews/${r.id}/toggle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ field: 'is_approved' }) });
+          loadReviews();
+        });
+        tr.querySelector('.rev-feat-btn').addEventListener('click', async () => {
+          await fetch(`/api/manage/reviews/${r.id}/toggle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ field: 'is_featured' }) });
+          loadReviews();
+        });
+        tr.querySelector('.rev-del-btn').addEventListener('click', async () => {
+          if (!confirm('Delete this review permanently?')) return;
+          await fetch(`/api/manage/reviews/${r.id}/delete`, { method: 'POST' });
+          loadReviews();
+        });
+        tbody.appendChild(tr);
+      });
+    } catch (e) {}
+  }
+
+  // ── 9. ADMIN: TEAM & ROLES ──
+  function renderUsersTable() {
+    const tbody = document.getElementById('users-tbody');
+    if (!tbody) return;
+    const q = (document.getElementById('users-search')?.value || '').toLowerCase().trim();
+    const list = usersList.filter(u => !q || (u.email || '').toLowerCase().includes(q) || (u.full_name || '').toLowerCase().includes(q));
+    tbody.innerHTML = '';
+    list.forEach(u => {
+      const rCls = u.role === 'admin' ? 'badge-gold' : u.role === 'manager' ? 'badge-orange' : 'badge-muted';
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><div style="font-weight:600;">${esc()(u.full_name || 'User')}</div><div style="font-size:0.76rem;color:var(--muted);">${esc()(u.email)}</div></td>
+        <td><span class="badge ${rCls}">${esc()((u.role || 'user').toUpperCase())}</span></td>
+        <td><span class="badge ${u.is_active ? 'badge-green' : 'badge-red'}">${u.is_active ? 'ACTIVE' : 'SUSPENDED'}</span></td>
+        <td class="mono" style="font-size:0.75rem;">${u.last_login_at ? new Date(u.last_login_at).toLocaleDateString() : 'Never'}</td>
+        <td>
+          <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+            <select class="c-inline-input usr-role-sel" style="width:110px;padding:0.35rem;font-size:0.78rem;">
+              <option value="user" ${u.role === 'user' ? 'selected' : ''}>User</option>
+              <option value="manager" ${u.role === 'manager' ? 'selected' : ''}>Manager</option>
+              <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
+            </select>
+            <button type="button" class="btn btn-ghost btn-sm usr-toggle-btn">${u.is_active ? 'Suspend' : 'Activate'}</button>
+            <button type="button" class="btn btn-ghost btn-sm usr-pw-btn">Set PW</button>
+          </div>
+        </td>`;
+      tr.querySelector('.usr-role-sel').addEventListener('change', async ev => {
+        const r = await fetch(`/api/admin/users/${u.id}/role`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: ev.target.value, is_active: u.is_active })
+        });
+        const d = await r.json();
+        toast(r.ok ? 'User role updated.' : (d.error || 'Error'), r.ok ? 'success' : 'error');
+        loadUsers();
+      });
+      tr.querySelector('.usr-toggle-btn').addEventListener('click', async () => {
+        const r = await fetch(`/api/admin/users/${u.id}/role`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: u.role, is_active: !u.is_active })
+        });
+        const d = await r.json();
+        toast(r.ok ? 'Account status updated.' : (d.error || 'Error'), r.ok ? 'success' : 'error');
+        loadUsers();
+      });
+      tr.querySelector('.usr-pw-btn').addEventListener('click', async () => {
+        const pw = prompt(`Set new password for ${u.email} (min 8 chars, include letters + digits):`);
+        if (!pw) return;
+        const r = await fetch(`/api/admin/users/${u.id}/reset-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: pw })
+        });
+        const d = await r.json();
+        toast(r.ok ? 'Password updated!' : (d.error || 'Failed'), r.ok ? 'success' : 'error');
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ── 10. ADMIN: SITE CONFIGURATIONS ──
+  async function loadConfigs() {
+    try {
+      const resp = await fetch('/api/admin/configs');
+      if (!resp.ok) return;
+      configsList = await resp.json();
+      const wrap = document.getElementById('configs-container');
+      wrap.innerHTML = '';
+
+      const byCat = {};
+      configsList.forEach(c => {
+        const cat = (c.category || 'general').toUpperCase();
+        byCat[cat] = byCat[cat] || [];
+        byCat[cat].push(c);
+      });
+
+      Object.entries(byCat).forEach(([cat, items]) => {
+        const card = document.createElement('div');
+        card.className = 'panel-card';
+        card.style.marginBottom = '0';
+        card.innerHTML = `<h4 style="margin-bottom:1rem;color:var(--accent);font-family:var(--font-mono);font-size:0.82rem;letter-spacing:0.12em;">${esc()(cat)} SETTINGS</h4><div class="config-group-grid"></div>`;
+        const grid = card.querySelector('.config-group-grid');
+        items.forEach(item => {
+          const field = document.createElement('div');
+          field.className = 'c-field';
+          let control = '';
+          if (item.value_type === 'boolean') {
+            const checked = String(item.value).toLowerCase() === 'true';
+            control = `
+              <label style="display:flex;align-items:center;gap:0.55rem;cursor:pointer;padding:0.45rem 0;text-transform:none;font-family:var(--font-body);font-size:0.92rem;color:var(--text);">
+                <input type="checkbox" class="cfg-input" data-key="${esc()(item.key)}" data-type="boolean" ${checked ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--accent);"/>
+                <span>Enabled</span>
+              </label>`;
+          } else if (item.value_type === 'number') {
+            control = `<input type="number" step="0.01" class="cfg-input" data-key="${esc()(item.key)}" data-type="number" value="${esc()(item.value)}"/>`;
+          } else if ((item.value || '').length > 90 || item.key.includes('bio') || item.key.includes('subheadline')) {
+            control = `<textarea rows="2" class="cfg-input" data-key="${esc()(item.key)}" data-type="string">${esc()(item.value)}</textarea>`;
+          } else {
+            control = `<input type="text" class="cfg-input" data-key="${esc()(item.key)}" data-type="string" value="${esc()(item.value)}"/>`;
+          }
+          field.innerHTML = `
+            <label>${esc()(item.label)}</label>
+            ${control}
+            <span style="font-size:0.74rem;color:var(--muted);">${esc()(item.description)}</span>`;
+          grid.appendChild(field);
+        });
+        wrap.appendChild(card);
+      });
+    } catch (e) {}
+  }
+
+  async function saveAllConfigs() {
+    const payload = {};
+    document.querySelectorAll('.cfg-input').forEach(el => {
+      const k = el.dataset.key;
+      payload[k] = el.dataset.type === 'boolean' ? el.checked : el.value;
+    });
+    const r = await fetch('/api/admin/configs/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if (r.ok && d.success) {
+      toast('Site configurations saved & applied!', 'success');
+      if (payload.currency_symbol) currencySymbol = payload.currency_symbol;
+    } else toast(d.error || 'Failed to save configs', 'error');
+  }
+
+  // ── 11. ADMIN: SECURITY, EMAIL & AUDIT LOGS ──
+  async function loadAuditLogs() {
+    try {
+      const resp = await fetch('/api/admin/audit-logs');
+      if (!resp.ok) return;
+      const rows = await resp.json();
+      const tbody = document.getElementById('audit-logs-tbody');
+      tbody.innerHTML = rows.length ? rows.map(r => `
+        <tr>
+          <td><div style="font-weight:600;">${esc()(r.actor_email)}</div><div class="mono" style="font-size:0.7rem;color:var(--muted);">${esc()(r.actor_role)}</div></td>
+          <td><span class="badge badge-gold">${esc()(r.action)}</span></td>
+          <td class="mono" style="font-size:0.78rem;">${esc()(r.target_type)} ${r.target_id ? '#' + esc()(r.target_id) : ''}</td>
+          <td style="max-width:260px;white-space:normal;font-size:0.8rem;color:var(--muted);">${esc()(r.details)}</td>
+          <td class="mono" style="font-size:0.75rem;">${esc()(r.ip_address)}</td>
+          <td class="mono" style="font-size:0.74rem;">${r.created_at ? new Date(r.created_at).toLocaleString() : '-'}</td>
+        </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No audit logs yet.</td></tr>';
+    } catch (e) {}
+  }
+
+  async function loadEmailLogs() {
+    try {
+      const resp = await fetch('/api/admin/email-logs');
+      if (!resp.ok) return;
+      const rows = await resp.json();
+      const tbody = document.getElementById('email-logs-tbody');
+      tbody.innerHTML = rows.length ? rows.map(r => `
+        <tr>
+          <td style="font-weight:600;">${esc()(r.recipient)}</td>
+          <td><span class="badge badge-muted">${esc()(r.email_type)}</span></td>
+          <td>${esc()(r.subject)}</td>
+          <td>
+            <span class="badge ${r.status === 'sent' ? 'badge-green' : r.status === 'dev_mode' ? 'badge-gold' : 'badge-red'}">${esc()(r.status)}</span>
+            ${r.error_message ? `<div style="font-size:0.72rem;color:#fca5a5;margin-top:0.2rem;">${esc()(r.error_message)}</div>` : ''}
+          </td>
+          <td class="mono" style="font-size:0.74rem;">${r.created_at ? new Date(r.created_at).toLocaleString() : '-'}</td>
+        </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--muted);">No email activity logged yet.</td></tr>';
+    } catch (e) {}
+  }
+
+  async function runSmtpTest() {
+    const recipient = document.getElementById('smtp-test-email').value.trim();
+    const resEl = document.getElementById('smtp-test-result');
+    resEl.textContent = 'Testing SMTP handshake...';
+    resEl.style.color = 'var(--muted)';
+    const r = await fetch('/api/admin/smtp-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipient })
+    });
+    const d = await r.json();
+    resEl.textContent = r.ok ? d.message : (d.error || 'SMTP failed');
+    resEl.style.color = r.ok ? 'var(--green)' : '#f87171';
+    loadEmailLogs();
+  }
+
+  async function checkDbHealth() {
+    const el = document.getElementById('db-health-result');
+    const r = await fetch('/api/db-status');
+    const d = await r.json();
+    el.textContent = `${d.status.toUpperCase()}: ${d.message}`;
+    el.style.color = r.ok ? 'var(--green)' : '#f87171';
+  }
+
+  async function clearServerCache() {
+    const r = await fetch('/api/admin/cache/clear', { method: 'POST' });
+    const d = await r.json();
+    toast(d.message || 'Cache cleared', r.ok ? 'success' : 'error');
+  }
+
+  // ── FORM SUBMISSIONS & LISTENERS ──
+  function bindConsoleEvents() {
+    document.querySelectorAll('.console-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    document.getElementById('orders-search').addEventListener('input', renderOrdersTable);
+    document.getElementById('orders-status-filter').addEventListener('change', renderOrdersTable);
+    document.getElementById('inq-status-filter').addEventListener('change', renderInquiriesTable);
+    document.getElementById('users-search')?.addEventListener('input', renderUsersTable);
+
+    document.getElementById('access-project').addEventListener('change', e => {
+      const p = storeProducts.find(item => dec()(item.title) === e.target.value);
+      document.getElementById('access-link').value = p ? (p.source_code_link || '') : '';
+      document.getElementById('access-guide-link').value = p ? (p.guide_link || '') : '';
+    });
+
+    document.getElementById('mo-product').addEventListener('change', e => {
+      const p = storeProducts.find(item => item.id === e.target.value);
+      if (p) {
+        document.getElementById('mo-title').value = dec()(p.title);
+        document.getElementById('mo-amount').value = Number(p.sale_price || 0).toFixed(0);
+      }
+    });
+
+    document.getElementById('store-product-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const id = document.getElementById('store-item-id').value;
+      const payload = {
+        title: document.getElementById('store-title').value,
+        category: document.getElementById('store-category').value,
+        price: parseFloat(document.getElementById('store-price').value),
+        sale_price: document.getElementById('store-sale-price').value ? parseFloat(document.getElementById('store-sale-price').value) : '',
+        thumbnail_url: document.getElementById('store-thumbnail').value.trim(),
+        tech_stack: document.getElementById('store-tech').value,
+        description: document.getElementById('store-desc').value,
+        source_code_link: document.getElementById('store-source-link').value,
+        guide_link: document.getElementById('store-guide-link').value,
+        demo_url: document.getElementById('store-demo-link').value,
+        badge_text: document.getElementById('store-badge').value,
+        version: document.getElementById('store-version').value,
+        is_public: document.getElementById('store-is-public').checked,
+      };
+      const url = id ? `/api/admin/store/update/${encodeURIComponent(id)}` : '/api/admin/store/add';
+      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const d = await r.json();
+      if (r.ok && d.success) {
+        toast(id ? 'Product updated!' : 'Product added!', 'success');
+        resetStoreForm();
+        loadStore();
+        loadAnalytics();
+      } else toast(d.error || 'Failed to save product', 'error');
+    });
+
+    document.getElementById('access-grant-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const r = await fetch('/api/admin/access/grant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: parseInt(document.getElementById('access-user').value, 10),
+          title: document.getElementById('access-project').value,
+          drive_link: document.getElementById('access-link').value,
+          guide_link: document.getElementById('access-guide-link').value,
+          notify_email: document.getElementById('access-notify-email').checked,
+        })
+      });
+      const d = await r.json();
+      if (r.ok && d.success) {
+        toast('Vault access granted!', 'success');
+        e.target.reset();
+        loadAccessGrants();
+      } else toast(d.error || 'Grant failed', 'error');
+    });
+
+    document.getElementById('coupon-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const r = await fetch('/api/manage/coupons/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: document.getElementById('cp-code').value.trim(),
+          discount_type: document.getElementById('cp-type').value,
+          discount_value: parseFloat(document.getElementById('cp-value').value),
+          min_order_amount: parseFloat(document.getElementById('cp-min').value || 0),
+          max_uses: parseInt(document.getElementById('cp-max').value || 0, 10),
+          expires_at: document.getElementById('cp-exp').value,
+          is_active: true,
+        })
+      });
+      const d = await r.json();
+      if (r.ok && d.success) {
+        toast('Promo code saved!', 'success');
+        e.target.reset();
+        loadCoupons();
+      } else toast(d.error || 'Failed to save coupon', 'error');
+    });
+
+    document.getElementById('inquiry-reply-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const id = document.getElementById('reply-inq-id').value;
+      const btn = document.getElementById('reply-send-btn');
+      btn.disabled = true;
+      btn.textContent = 'Sending...';
+      const r = await fetch(`/api/manage/inquiries/${id}/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subject: document.getElementById('reply-subject').value,
+          message: document.getElementById('reply-message').value,
+        })
+      });
+      const d = await r.json();
+      btn.disabled = false;
+      btn.textContent = 'Send Email Reply →';
+      if (r.ok && d.success) {
+        toast(d.message || 'Reply sent!', 'success');
+        document.getElementById('reply-modal').classList.remove('open');
+        loadInquiries();
+      } else toast(d.error || 'Email failed', 'error');
+    });
+
+    document.getElementById('manual-order-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const r = await fetch('/api/manage/orders/create-manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: parseInt(document.getElementById('mo-user').value, 10),
+          product_id: document.getElementById('mo-product').value || null,
+          product_title: document.getElementById('mo-title').value.trim(),
+          amount: parseFloat(document.getElementById('mo-amount').value),
+          notes: document.getElementById('mo-notes').value.trim(),
+          grant_vault: document.getElementById('mo-grant-vault').checked,
+          send_invoice: document.getElementById('mo-send-inv').checked,
+        })
+      });
+      const d = await r.json();
+      if (r.ok && d.success) {
+        toast('Manual sale recorded!', 'success');
+        document.getElementById('manual-order-modal').classList.remove('open');
+        e.target.reset();
+        loadOrders();
+        loadAnalytics();
+        loadAccessGrants();
+      } else toast(d.error || 'Failed to record sale', 'error');
+    });
+
+    document.getElementById('create-user-form')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const r = await fetch('/api/admin/users/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          full_name: document.getElementById('nu-name').value.trim(),
+          email: document.getElementById('nu-email').value.trim(),
+          password: document.getElementById('nu-password').value,
+          role: document.getElementById('nu-role').value,
+        })
+      });
+      const d = await r.json();
+      if (r.ok && d.success) {
+        toast(`Created ${d.user.role} account for ${d.user.email}`, 'success');
+        e.target.reset();
+        loadUsers();
+      } else toast(d.error || 'Account creation failed', 'error');
+    });
+  }
+
+  window.ConsoleApp = {
+    refreshAll,
+    switchTab,
+    switchChartPeriod,
+    openManualOrderModal,
+    resetStoreForm,
+    updateAllPrices,
+    addNewPriceRow,
+    saveAllConfigs,
+    runSmtpTest,
+    checkDbHealth,
+    clearServerCache,
+  };
+
+  window.addEventListener('DOMContentLoaded', initConsole);
+})();

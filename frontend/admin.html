@@ -3,1097 +3,844 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Admin Panel — V Royals Studio</title>
+  <meta name="csrf-token" content="{{ csrf_token() }}"/>
+  <title>Operations Console — V Royals Studio</title>
   <link rel="icon" type="image/png" href="assets/images/favicon.png"/>
 
-  <link rel="preconnect" href="https://fonts.googleapis.com"/><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:ital,wght@0,300;0,400;0,500;0,600;1,400&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
   <link rel="stylesheet" href="css/vroyals_theme.css"/>
-  <script>
-    (function() {
-      try {
-        const u = sessionStorage.getItem('vroyals_user');
-        if (u) {
-          const parsed = JSON.parse(u);
-          if (parsed.logged_in && parsed.is_admin) {
-            document.documentElement.classList.add('user-logged-in');
-          } else {
-            window.location.href = '/login?error=Admin access required';
-          }
-        } else {
-          window.location.href = '/login?error=Admin access required';
-        }
-      } catch(e) {
-        window.location.href = '/login?error=Admin access required';
-      }
-    })();
-  </script>
   <style>
-    .admin-container {
-      max-width: 1200px;
-      margin: 120px auto 60px;
-      padding: 0 1.5rem;
+    /* ── CONSOLE LAYOUT (Mobile -> Tablet -> Desktop) ── */
+    .console-shell {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 88px clamp(14px, 3vw, 32px) 60px;
+      display: grid;
+      grid-template-columns: 256px minmax(0, 1fr);
+      gap: 1.75rem;
+      align-items: start;
     }
-    .admin-header {
+
+    .console-sidebar {
+      position: sticky;
+      top: 86px;
+      background: linear-gradient(180deg, rgba(20, 20, 32, 0.85) 0%, rgba(13, 13, 20, 0.96) 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 1.25rem 0.9rem;
       display: flex;
-      justify-content: space-between;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    .sidebar-group-title {
+      font-family: var(--font-mono);
+      font-size: 0.64rem;
+      text-transform: uppercase;
+      letter-spacing: 0.16em;
+      color: var(--muted2);
+      padding: 0 0.75rem 0.4rem;
+    }
+
+    .sidebar-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .console-tab-btn {
+      width: 100%;
+      display: flex;
       align-items: center;
-      margin-bottom: 2.5rem;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 1.5rem;
-    }
-    .admin-nav {
-      display: flex;
-      gap: 1rem;
-      margin-bottom: 2rem;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 1rem;
-    }
-    .admin-tab {
+      justify-content: space-between;
+      gap: 0.6rem;
       background: transparent;
       border: 1px solid transparent;
       color: var(--muted);
-      padding: 0.6rem 1.2rem;
-      border-radius: 30px;
-      font-size: 0.9rem;
-      font-weight: 600;
+      padding: 0.62rem 0.85rem;
+      border-radius: var(--radius-sm);
+      font-family: var(--font-ui);
+      font-size: 0.86rem;
+      font-weight: 500;
+      text-align: left;
       transition: var(--transition);
     }
-    .admin-tab:hover {
+    .console-tab-btn:hover {
       color: var(--text);
-      background: rgba(255,255,255,0.03);
+      background: rgba(255, 255, 255, 0.04);
     }
-    .admin-tab.active {
-      color: #000000;
-      background: var(--accent);
-      border-color: var(--accent);
+    .console-tab-btn.active {
+      color: #050508;
+      background: linear-gradient(135deg, var(--accent), #eab308);
+      font-weight: 700;
+      box-shadow: none;
     }
-    .admin-section {
+    .tab-pill-count {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      padding: 0.1rem 0.45rem;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: inherit;
+    }
+    .console-tab-btn.active .tab-pill-count {
+      background: rgba(5, 5, 8, 0.18);
+      color: #050508;
+    }
+
+    .console-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+
+    .console-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1rem;
+      padding-bottom: 1.25rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .console-section { display: none; }
+    .console-section.active { display: block; animation: fadeSlide 0.25s ease; }
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* ── KPI BENTO GRID ── */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .kpi-card {
+      background: linear-gradient(180deg, rgba(20, 20, 32, 0.85) 0%, rgba(13, 13, 20, 0.96) 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .kpi-label { font-family: var(--font-mono); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+    .kpi-val { font-family: var(--font-heading); font-size: clamp(1.45rem, 2.2vw, 1.9rem); font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); }
+
+    /* ── ANALYTICS CHARTS GRID ── */
+    .analytics-row {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+    .chart-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 1.4rem;
+      position: relative;
+    }
+    .chart-svg-wrap {
+      width: 100%;
+      height: 230px;
+      position: relative;
+      margin-top: 0.75rem;
+    }
+    .chart-tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: rgba(5, 5, 8, 0.95);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.76rem;
+      color: var(--text);
       display: none;
+      z-index: 20;
+      white-space: nowrap;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6);
     }
-    .admin-section.active {
-      display: block;
+
+    .cat-bar-track {
+      height: 8px;
+      background: rgba(255, 255, 255, 0.06);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 0.35rem;
     }
-    
-    /* Table styles */
+    .cat-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent), var(--accent2));
+    }
+
+    /* ── TABLES & FORMS ── */
     .table-container {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       overflow-x: auto;
-      margin-bottom: 2rem;
+      margin-bottom: 1.5rem;
     }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      text-align: left;
-      font-size: 0.95rem;
-    }
-    th, td {
-      padding: 1rem 1.25rem;
-      border-bottom: 1px solid var(--border);
-    }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; }
+    th, td { padding: 0.9rem 1rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
     th {
-      background: rgba(255,255,255,0.02);
-      font-weight: 600;
-      color: var(--muted);
-      font-size: 0.8rem;
+      background: rgba(255, 255, 255, 0.02);
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
       text-transform: uppercase;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.1em;
+      color: var(--muted);
+      white-space: nowrap;
     }
-    tr:last-child td {
-      border-bottom: none;
-    }
-    
-    /* Form styles */
-    .admin-form {
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255, 255, 255, 0.015); }
+
+    .panel-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      padding: 2rem;
-      margin-bottom: 2.5rem;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
     }
     .form-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 1.25rem;
-      margin-bottom: 1.5rem;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.15rem;
     }
-    .form-group {
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-    }
-    .form-group label {
-      font-size: 0.85rem;
+    .c-field { display: flex; flex-direction: column; gap: 0.4rem; }
+    .c-field label {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
       color: var(--muted);
-      font-weight: 500;
     }
-    .form-group input, .form-group select, .form-group textarea {
+    .c-field input, .c-field select, .c-field textarea, .c-inline-input {
       background: var(--surface2);
       border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      padding: 0.75rem 1rem;
+      border-radius: 10px;
+      padding: 0.68rem 0.85rem;
       color: var(--text);
-      font-family: inherit;
-      font-size: 0.95rem;
-      outline: none;
-      transition: var(--transition);
-    }
-    .form-group input:focus, .form-group select:focus, .form-group textarea:focus {
-      border-color: var(--accent);
-      box-shadow: 0 0 10px rgba(245,197,24,0.15);
-    }
-    
-    .status-toast {
-      position: fixed;
-      bottom: 2rem;
-      right: 2rem;
-      padding: 1rem 1.5rem;
-      border-radius: var(--radius-sm);
-      background: var(--surface2);
-      border: 1px solid var(--border);
-      color: var(--text);
+      font-family: var(--font-body);
       font-size: 0.9rem;
-      font-weight: 500;
-      transform: translateY(150%);
-      transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-      z-index: 9999;
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
+      outline: none;
+      width: 100%;
+      transition: border-color 0.2s;
     }
-    .status-toast.visible {
-      transform: translateY(0);
+    .c-field input:focus, .c-field select:focus, .c-field textarea:focus, .c-inline-input:focus {
+      border-color: var(--accent);
     }
-    .status-toast.success { border-color: var(--green); }
-    .status-toast.error { border-color: var(--accent2); }
+    .c-field select option { background: var(--surface2); color: var(--text); }
 
-    .action-btn-group {
-      display: flex;
-      gap: 0.5rem;
+    /* ── MODAL DIALOG ── */
+    .vr-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 9980;
+      background: rgba(5, 5, 8, 0.78);
+      backdrop-filter: blur(16px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
     }
-    .edit-pencil {
-      transition: transform 0.2s, opacity 0.2s, color 0.2s;
+    .vr-modal-backdrop.open { display: flex; }
+    .vr-modal-box {
+      width: 100%;
+      max-width: 560px;
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border-hi);
+      border-radius: var(--radius-lg);
+      padding: 1.75rem;
+      box-shadow: var(--shadow-elevated);
     }
-    .edit-pencil:hover {
-      opacity: 1 !important;
-      color: var(--accent) !important;
-      transform: scale(1.15);
+
+    /* ── CONFIG SECTIONS GRID ── */
+    .config-group-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 1rem;
+    }
+
+    .admin-only-el { display: none; }
+    body.role-admin .console-sidebar-group.admin-only-el { display: block; }
+    body.role-admin .console-tab-btn.admin-only-el { display: flex; }
+    body.role-admin .console-section.admin-only-el { display: none; }
+    body.role-admin .console-section.admin-only-el.active { display: block; }
+
+    /* ── RESPONSIVE CONSOLE ── */
+    @media (max-width: 1100px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .analytics-row { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 960px) {
+      .console-shell { grid-template-columns: 1fr; gap: 1rem; }
+      .console-sidebar {
+        position: static;
+        flex-direction: row;
+        overflow-x: auto;
+        padding: 0.75rem;
+        gap: 0.5rem;
+        border-radius: var(--radius-md);
+      }
+      .sidebar-group-title { display: none; }
+      .sidebar-nav { flex-direction: row; gap: 0.35rem; }
+      .console-tab-btn { width: auto; white-space: nowrap; padding: 0.5rem 0.9rem; }
+    }
+    @media (max-width: 540px) {
+      .kpi-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
 
 <nav id="main-nav">
-  <a href="index.html" class="logo">V<em> Royals</em> Studio</a>
-  <ul class="nav-links">
-    <li><a href="index.html">Home</a></li>
-    <li><a href="services.html">Services</a></li>
-    <li><a href="youtube.html">YouTube</a></li>
-    <li><a href="projects.html">Store</a></li>
-    <li><a href="about.html">About</a></li>
-    <li class="nav-logged-out"><a href="login.html">Login</a></li>
-    <li class="nav-logged-in"><a href="my-reels.html" style="color:var(--accent); font-weight:600">Your Items</a></li>
-    <li class="nav-logged-in nav-profile">
-      <div style="display:flex; align-items:center; gap:0.6rem; background:rgba(255,255,255,0.05); padding:0.4rem 0.8rem; border-radius:30px; border:1px solid var(--border); margin-left:0.5rem">
-        <span class="user-avatar-placeholder">👤</span>
-        <span class="user-name-placeholder" style="font-size:0.8rem; font-weight:600">User</span>
-        <a href="/api/logout" onclick="event.preventDefault(); if (confirm('Are you sure you want to log out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Logout" style="display:flex; align-items:center; margin-left:0.4rem">
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted); transition:color 0.2s" onmouseover="this.style.color='var(--accent)'" onmouseout="this.style.color='var(--muted)'"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
-        </a>
-      </div>
-    </li>
-    <li><a href="contact.html" class="btn btn-primary btn-sm">Hire Me</a></li>
-  </ul>
-  <div class="hamburger" id="hamburger"><span></span><span></span><span></span></div>
+  <div class="nav-inner-wrap">
+    <a href="index.html" class="logo"><span class="logo-mark">V</span><span data-config="studio_name">V Royals Studio</span></a>
+    <ul class="nav-links">
+      <li><a href="index.html">Home</a></li>
+      <li><a href="projects.html">Store</a></li>
+      <li><a href="services.html">Services</a></li>
+      <li><a href="my-reels.html" style="color:var(--accent);">Client Vault</a></li>
+      <li class="nav-logged-in nav-profile">
+        <div class="nav-profile-pill">
+          <span class="user-avatar-placeholder">U</span>
+          <span class="user-name-placeholder" style="font-size:0.8rem;font-weight:600;">Staff</span>
+          <a href="/api/logout" class="nav-logout-btn" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Sign out">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </a>
+        </div>
+      </li>
+    </ul>
+    <div class="hamburger" id="hamburger"><span></span><span></span><span></span></div>
+  </div>
 </nav>
-<script>
-  (function() {
-    try {
-      const u = sessionStorage.getItem('vroyals_user');
-      if (u) {
-        const user = JSON.parse(u);
-        if (user.logged_in) {
-          const firstName = (user.full_name || 'User').split(' ')[0];
-          document.querySelectorAll('.user-name-placeholder').forEach(el => {
-            el.textContent = firstName;
-          });
-          document.querySelectorAll('.user-avatar-placeholder').forEach(el => {
-            if (user.avatar) {
-              el.innerHTML = `<img src="${user.avatar}" style="width:20px; height:20px; border-radius:50%; display:block">`;
-            }
-          });
-        }
-      }
-    } catch(e) {}
-  })();
-</script>
 
 <div class="mobile-drawer" id="mobile-drawer">
-  <a href="index.html">Home</a><a href="services.html">Services</a>
-  <a href="youtube.html">YouTube</a><a href="projects.html">Store</a><a href="about.html">About</a>
-  <a href="login.html" class="nav-logged-out">Login</a>
-  <a href="my-reels.html" class="nav-logged-in" style="color:var(--accent); font-weight:600">Your Items</a>
-  <a href="/api/logout" class="nav-logged-in" onclick="event.preventDefault(); if (confirm('Are you sure you want to log out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted)">Logout 🚪</a>
-  <a href="contact.html" style="color:var(--accent)">Hire Me →</a>
-  <p class="mobile-drawer-footer">V Royals Studio © 2025</p>
+  <a href="index.html">Public Home</a>
+  <a href="projects.html">Storefront</a>
+  <a href="services.html">Services</a>
+  <a href="my-reels.html" style="color:var(--accent);">Client Vault</a>
+  <a href="/api/logout" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted);">Sign Out</a>
 </div>
 
-<div class="admin-container">
-  <div class="admin-header">
+<div id="console-auth-gate" style="min-height:70vh;display:flex;align-items:center;justify-content:center;padding-top:80px;">
+  <div id="console-gate-loader"></div>
+</div>
+
+<div class="console-shell" id="console-shell" style="display:none;">
+  <!-- SIDEBAR -->
+  <aside class="console-sidebar">
     <div>
-      <div class="section-label">Management console</div>
-      <h2>Control <em style="color:var(--accent2); font-style:normal">Center.</em></h2>
-    </div>
-    <span class="badge badge-gold" style="font-size: 0.85rem; padding: 0.5rem 1rem;">ADMIN MODE</span>
-  </div>
-
-  <div class="admin-nav">
-    <button class="admin-tab active" onclick="switchTab('pricing')">Service Pricing</button>
-    <button class="admin-tab" onclick="switchTab('store')">Store Products</button>
-    <button class="admin-tab" onclick="switchTab('access')">User Access Control</button>
-  </div>
-
-  <!-- SECTION: SERVICE PRICING -->
-  <div id="section-pricing" class="admin-section active">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1.5rem; flex-wrap: wrap; gap: 1rem;">
-      <h3 style="margin:0">Modify Service Pricing</h3>
-      <div style="display:flex; gap:0.5rem">
-        <button class="btn btn-ghost btn-sm" style="border-color:var(--accent); color:var(--accent)" onclick="addNewPriceRow()">+ Add Service</button>
-        <button class="btn btn-primary btn-sm" onclick="updateAllPrices()">Save All Prices</button>
+      <div class="sidebar-group-title">Analytics &amp; Sales</div>
+      <div class="sidebar-nav">
+        <button type="button" class="console-tab-btn active" data-tab="overview"><span>Overview &amp; Stats</span></button>
+        <button type="button" class="console-tab-btn" data-tab="orders"><span>Sales &amp; Orders</span><span class="tab-pill-count" id="badge-orders">0</span></button>
+        <button type="button" class="console-tab-btn" data-tab="inquiries"><span>Client Inquiries</span><span class="tab-pill-count" id="badge-inquiries">0</span></button>
       </div>
     </div>
-    <div class="table-container">
-      <table>
-        <thead>
-          <tr>
-            <th>Service Name</th>
-            <th>Category</th>
-            <th>Original Price (INR)</th>
-            <th>Discount Price (INR)</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody id="pricing-rows">
-          <!-- Populated by JS -->
-        </tbody>
-      </table>
-    </div>
-  </div>
 
-  <!-- SECTION: STORE PRODUCTS -->
-  <div id="section-store" class="admin-section">
-    <h3 style="margin-bottom:1.5rem" id="store-form-title">Add Store Product</h3>
-    <form class="admin-form" id="store-product-form" onsubmit="handleStoreSubmit(event)">
-      <input type="hidden" id="store-item-id"/>
-      <div class="form-grid">
-        <div class="form-group">
-          <label for="store-title">Product Title*</label>
-          <input type="text" id="store-title" required placeholder="e.g. CipherKeep Pro"/>
+    <div>
+      <div class="sidebar-group-title">Catalog &amp; Vault</div>
+      <div class="sidebar-nav">
+        <button type="button" class="console-tab-btn" data-tab="store"><span>Store Products</span></button>
+        <button type="button" class="console-tab-btn" data-tab="pricing"><span>Service Pricing</span></button>
+        <button type="button" class="console-tab-btn" data-tab="access"><span>Vault Access</span></button>
+        <button type="button" class="console-tab-btn" data-tab="coupons"><span>Promo Coupons</span></button>
+        <button type="button" class="console-tab-btn" data-tab="reviews"><span>Reviews</span></button>
+      </div>
+    </div>
+
+    <div class="console-sidebar-group admin-only-el">
+      <div class="sidebar-group-title">Admin Control</div>
+      <div class="sidebar-nav">
+        <button type="button" class="console-tab-btn admin-only-el" data-tab="users"><span>Team &amp; Roles</span></button>
+        <button type="button" class="console-tab-btn admin-only-el" data-tab="configs"><span>Site Configurations</span></button>
+        <button type="button" class="console-tab-btn admin-only-el" data-tab="security"><span>Security &amp; Email</span></button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- MAIN CONTENT -->
+  <main class="console-main">
+    <div class="console-topbar">
+      <div>
+        <div class="section-label" style="margin-bottom:0.45rem;" id="console-subtitle">Operations Desk</div>
+        <h2 style="margin:0;font-size:clamp(1.6rem,3vw,2.2rem);">Control <span class="text-accent">Center.</span></h2>
+      </div>
+      <div style="display:flex;align-items:center;gap:0.65rem;flex-wrap:wrap;">
+        <span class="badge badge-gold" id="role-badge">VERIFYING...</span>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.refreshAll()">Refresh Data</button>
+      </div>
+    </div>
+
+    <!-- 1. OVERVIEW & ANALYTICS -->
+    <section id="tab-overview" class="console-section active">
+      <div class="kpi-grid" id="kpi-grid"></div>
+
+      <div class="analytics-row">
+        <div class="chart-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+            <div>
+              <h4 style="margin:0;">Revenue &amp; Sales Velocity</h4>
+              <span style="font-size:0.78rem;color:var(--muted);" id="chart-period-caption">Last 30 days captured revenue</span>
+            </div>
+            <div class="segmented-control">
+              <button type="button" class="seg-btn active" data-series="daily" onclick="window.ConsoleApp.switchChartPeriod('daily')">30 Days</button>
+              <button type="button" class="seg-btn" data-series="monthly" onclick="window.ConsoleApp.switchChartPeriod('monthly')">6 Months</button>
+            </div>
+          </div>
+          <div class="chart-svg-wrap" id="revenue-chart-wrap">
+            <div class="chart-tooltip" id="chart-tooltip"></div>
+          </div>
         </div>
-        <div class="form-group">
-          <label for="store-category">Category</label>
-          <select id="store-category">
-            <option value="cybersecurity">Cybersecurity</option>
-            <option value="web">Web Development</option>
-            <option value="project">Project Development</option>
+
+        <div class="chart-box">
+          <h4 style="margin-bottom:0.35rem;">Category Performance</h4>
+          <p style="font-size:0.8rem;margin-bottom:1.15rem;">Revenue &amp; unit volume across product lines</p>
+          <div id="category-breakdown-list" style="display:flex;flex-direction:column;gap:1rem;"></div>
+        </div>
+      </div>
+
+      <div class="analytics-row" style="grid-template-columns:1fr 1fr;">
+        <div class="chart-box">
+          <h4 style="margin-bottom:1rem;">Top Selling Products</h4>
+          <div id="top-products-list" style="display:flex;flex-direction:column;gap:0.75rem;"></div>
+        </div>
+        <div class="chart-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
+            <h4 style="margin:0;">Recent Transactions</h4>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.switchTab('orders')">View All →</button>
+          </div>
+          <div id="recent-orders-list" style="display:flex;flex-direction:column;gap:0.65rem;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. SALES & ORDERS -->
+    <section id="tab-orders" class="console-section">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.85rem;margin-bottom:1.25rem;">
+        <div style="display:flex;gap:0.65rem;flex-wrap:wrap;align-items:center;flex:1;">
+          <input type="text" id="orders-search" class="vr-input" placeholder="Search email, product, or order ID..." style="max-width:300px;padding:0.55rem 0.9rem;"/>
+          <select id="orders-status-filter" class="vr-input" style="max-width:170px;padding:0.55rem 0.85rem;">
+            <option value="">All Statuses</option>
+            <option value="captured">Captured (Paid)</option>
+            <option value="manual">Manual Sale</option>
+            <option value="created">Pending Checkout</option>
+            <option value="refunded">Refunded</option>
+            <option value="failed">Failed</option>
           </select>
         </div>
-        <div class="form-group">
-          <label for="store-price">Base Price (INR)*</label>
-          <input type="number" step="0.01" id="store-price" required placeholder="Original Price"/>
-        </div>
-        <div class="form-group">
-          <label for="store-sale-price">Sale Price (INR)</label>
-          <input type="number" step="0.01" id="store-sale-price" placeholder="Leave empty for no discount"/>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="window.ConsoleApp.openManualOrderModal()">+ Record Manual Sale</button>
+          <a href="/api/manage/orders/export" class="btn btn-ghost btn-sm">Export CSV ↓</a>
         </div>
       </div>
-      <div class="form-grid">
-        <div class="form-group">
-          <label for="store-thumbnail">Thumbnail URL / Drive link</label>
-          <input type="text" id="store-thumbnail" placeholder="e.g. Google Drive sharing link"/>
-        </div>
-        <div class="form-group">
-          <label for="store-tech">Tech Stack (comma separated)</label>
-          <input type="text" id="store-tech" placeholder="python,flask,js"/>
-        </div>
-        <div class="form-group">
-          <label for="store-source-link">Source Code Link (GitHub / Drive)*</label>
-          <input type="url" id="store-source-link" required placeholder="https://github.com/... or Google Drive link"/>
-        </div>
-        <div class="form-group">
-          <label for="store-guide-link">Setup Guide Link (Google Doc, Notion, etc.)</label>
-          <input type="url" id="store-guide-link" placeholder="https://docs.google.com/document/..."/>
-        </div>
-        <div class="form-group" style="justify-content: flex-end;">
-          <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; margin-bottom: 0.5rem; height: 100%;">
-            <input type="checkbox" id="store-is-public" checked style="width:18px; height:18px; cursor:pointer; accent-color:var(--accent)"/>
-            <span style="font-size:0.9rem; font-weight:500;">Public (Visible in Store)</span>
-          </label>
+
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Customer</th>
+              <th>Product</th>
+              <th>Breakdown</th>
+              <th>Total</th>
+              <th>Status</th>
+              <th>Invoice</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="orders-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 3. CLIENT INQUIRIES -->
+    <section id="tab-inquiries" class="console-section">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.85rem;margin-bottom:1.25rem;">
+        <h3 style="margin:0;">Verified Contact Inquiries</h3>
+        <select id="inq-status-filter" class="vr-input" style="max-width:180px;padding:0.5rem 0.85rem;">
+          <option value="">All Inquiries</option>
+          <option value="new">New</option>
+          <option value="in_progress">In Progress</option>
+          <option value="quoted">Quoted</option>
+          <option value="closed">Closed</option>
+        </select>
+      </div>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Client</th>
+              <th>Service &amp; Budget</th>
+              <th>Message</th>
+              <th>Status</th>
+              <th>Date</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="inquiries-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 4. STORE PRODUCTS -->
+    <section id="tab-store" class="console-section">
+      <div class="panel-card">
+        <h3 style="margin-bottom:1.25rem;" id="store-form-title">Add Store Product</h3>
+        <form id="store-product-form">
+          <input type="hidden" id="store-item-id"/>
+          <div class="form-grid">
+            <div class="c-field"><label>Product Title*</label><input type="text" id="store-title" required placeholder="CipherKeep Pro"/></div>
+            <div class="c-field">
+              <label>Category*</label>
+              <select id="store-category">
+                <option value="cybersecurity">Cybersecurity</option>
+                <option value="web">Web Development</option>
+                <option value="project">Project Development</option>
+              </select>
+            </div>
+            <div class="c-field"><label>Base Price (₹)*</label><input type="number" step="0.01" id="store-price" required/></div>
+            <div class="c-field"><label>Sale Price (₹)</label><input type="number" step="0.01" id="store-sale-price" placeholder="Optional discount"/></div>
+            <div class="c-field"><label>Badge Label</label><input type="text" id="store-badge" placeholder="Popular / AI / New"/></div>
+            <div class="c-field"><label>Version</label><input type="text" id="store-version" value="1.0" placeholder="1.0"/></div>
+          </div>
+          <div class="form-grid">
+            <div class="c-field"><label>Thumbnail URL / Drive Link</label><input type="text" id="store-thumbnail" placeholder="/assets/images/store/... or https://..."/></div>
+            <div class="c-field"><label>Tech Stack (comma separated)</label><input type="text" id="store-tech" placeholder="python,flask,postgresql"/></div>
+            <div class="c-field"><label>Source Code Link*</label><input type="url" id="store-source-link" required placeholder="https://github.com/... or Drive link"/></div>
+            <div class="c-field"><label>Setup Guide Link</label><input type="url" id="store-guide-link" placeholder="https://docs.google.com/..."/></div>
+            <div class="c-field"><label>Live Demo URL</label><input type="url" id="store-demo-link" placeholder="https://demo.example.com"/></div>
+            <div class="c-field" style="justify-content:flex-end;">
+              <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;padding:0.65rem 0;">
+                <input type="checkbox" id="store-is-public" checked style="width:18px;height:18px;accent-color:var(--accent);"/>
+                <span style="text-transform:none;font-family:var(--font-body);font-size:0.9rem;color:var(--text);">Public in Store</span>
+              </label>
+            </div>
+          </div>
+          <div class="c-field" style="margin-bottom:1.15rem;">
+            <label>Description</label>
+            <textarea id="store-desc" rows="3" placeholder="Explain features, security controls, and deliverables..."></textarea>
+          </div>
+          <div style="display:flex;gap:0.65rem;">
+            <button type="submit" class="btn btn-primary btn-sm" id="store-submit-btn">Save Product</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="store-cancel-btn" style="display:none;" onclick="window.ConsoleApp.resetStoreForm()">Cancel Edit</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Category</th>
+              <th>Visibility</th>
+              <th>Price</th>
+              <th>Sales</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="store-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5. SERVICE PRICING -->
+    <section id="tab-pricing" class="console-section">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.85rem;margin-bottom:1.25rem;">
+        <h3 style="margin:0;">Service Packages &amp; Live Pricing</h3>
+        <div style="display:flex;gap:0.55rem;">
+          <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.addNewPriceRow()">+ Add Service</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="window.ConsoleApp.updateAllPrices()">Save All Changes</button>
         </div>
       </div>
-      <div class="form-group" style="margin-bottom:1.5rem">
-        <label for="store-desc">Description</label>
-        <textarea id="store-desc" rows="3" placeholder="Explain features, deliverables, details..."></textarea>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Service Name</th>
+              <th>Category</th>
+              <th>Base Price (₹)</th>
+              <th>Sale Price (₹)</th>
+              <th>Delivery SLA</th>
+              <th>Active</th>
+              <th>Status / Delete</th>
+            </tr>
+          </thead>
+          <tbody id="pricing-tbody"></tbody>
+        </table>
       </div>
-      <div class="action-btn-group">
-        <button type="submit" class="btn btn-primary btn-sm" id="store-submit-btn">Save Product</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="store-cancel-btn" style="display:none" onclick="resetStoreForm()">Cancel Edit</button>
+    </section>
+
+    <!-- 6. VAULT ACCESS CONTROL -->
+    <section id="tab-access" class="console-section">
+      <div class="panel-card">
+        <h3 style="margin-bottom:1.25rem;">Grant Client Vault Access</h3>
+        <form id="access-grant-form">
+          <div class="form-grid">
+            <div class="c-field">
+              <label>Registered Client*</label>
+              <select id="access-user" required><option value="">-- Choose User --</option></select>
+            </div>
+            <div class="c-field">
+              <label>Product / Project*</label>
+              <select id="access-project" required><option value="">-- Choose Product --</option></select>
+            </div>
+            <div class="c-field"><label>Source / Drive URL*</label><input type="url" id="access-link" required placeholder="https://..."/></div>
+            <div class="c-field"><label>Setup Guide URL</label><input type="url" id="access-guide-link" placeholder="https://..."/></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
+            <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.88rem;cursor:pointer;">
+              <input type="checkbox" id="access-notify-email" checked style="width:16px;height:16px;accent-color:var(--accent);"/>
+              <span>Notify user via email upon granting access</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm">Grant Vault Access</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Client</th>
+              <th>Project Title</th>
+              <th>Source &amp; Guide</th>
+              <th>Granted</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="access-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 7. COUPONS -->
+    <section id="tab-coupons" class="console-section">
+      <div class="panel-card">
+        <h3 style="margin-bottom:1.15rem;">Create / Update Promo Coupon</h3>
+        <form id="coupon-form">
+          <div class="form-grid">
+            <div class="c-field"><label>Promo Code*</label><input type="text" id="cp-code" required placeholder="ROYAL10" style="text-transform:uppercase;font-family:var(--font-mono);"/></div>
+            <div class="c-field">
+              <label>Discount Type</label>
+              <select id="cp-type"><option value="percent">Percentage (%)</option><option value="flat">Flat Amount (₹)</option></select>
+            </div>
+            <div class="c-field"><label>Discount Value*</label><input type="number" step="0.01" id="cp-value" required placeholder="10"/></div>
+            <div class="c-field"><label>Min Order (₹)</label><input type="number" step="0.01" id="cp-min" value="0"/></div>
+            <div class="c-field"><label>Max Uses (0 = unlimited)</label><input type="number" id="cp-max" value="0"/></div>
+            <div class="c-field"><label>Expires At (Optional)</label><input type="date" id="cp-exp"/></div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Save Promo Code</button>
+        </form>
+      </div>
+
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Discount</th>
+              <th>Min Order</th>
+              <th>Usage</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="coupons-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 8. REVIEWS MODERATION -->
+    <section id="tab-reviews" class="console-section">
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Client</th>
+              <th>Project</th>
+              <th>Rating &amp; Comment</th>
+              <th>Visibility</th>
+              <th>Featured</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="reviews-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 9. TEAM & ROLE MANAGEMENT [ADMIN ONLY] -->
+    <section id="tab-users" class="console-section admin-only-el">
+      <div class="panel-card">
+        <h3 style="margin-bottom:0.4rem;">Create Staff / Manager Account</h3>
+        <p style="font-size:0.86rem;margin-bottom:1.25rem;">Managers can access Analytics, Orders, Store, Pricing, Inquiries, Coupons, Reviews, and Vault Access. Admins retain full system, role, and configuration authority.</p>
+        <form id="create-user-form">
+          <div class="form-grid">
+            <div class="c-field"><label>Full Name*</label><input type="text" id="nu-name" required placeholder="Manager Name"/></div>
+            <div class="c-field"><label>Email Address*</label><input type="email" id="nu-email" required placeholder="manager@vroyals.studio"/></div>
+            <div class="c-field"><label>Temporary Password*</label><input type="password" id="nu-password" required minlength="8" placeholder="Min 8 chars, letters + numbers"/></div>
+            <div class="c-field">
+              <label>Role*</label>
+              <select id="nu-role">
+                <option value="manager" selected>Manager (Operations &amp; Sales)</option>
+                <option value="admin">Admin (Full + Manager Access)</option>
+                <option value="user">Client User</option>
+              </select>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Create Account</button>
+        </form>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;flex-wrap:wrap;gap:0.75rem;">
+        <h3 style="margin:0;">All Accounts &amp; Role Assignments</h3>
+        <input type="text" id="users-search" class="vr-input" placeholder="Search users by email or name..." style="max-width:280px;padding:0.5rem 0.9rem;"/>
+      </div>
+
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>User</th>
+              <th>Role</th>
+              <th>Status</th>
+              <th>Last Login</th>
+              <th>Manage Access</th>
+            </tr>
+          </thead>
+          <tbody id="users-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 10. SITE CONFIGURATIONS [ADMIN ONLY] -->
+    <section id="tab-configs" class="console-section admin-only-el">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1.25rem;">
+        <div>
+          <h3 style="margin:0;">Global Site Configurations</h3>
+          <p style="font-size:0.85rem;margin-top:0.25rem;">Changes apply dynamically across the storefront, checkout tax calculation, and email templates.</p>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="window.ConsoleApp.saveAllConfigs()">Save All Configurations</button>
+      </div>
+      <div id="configs-container" style="display:flex;flex-direction:column;gap:1.25rem;"></div>
+    </section>
+
+    <!-- 11. SECURITY, EMAIL & AUDIT LOGS [ADMIN ONLY] -->
+    <section id="tab-security" class="console-section admin-only-el">
+      <div class="analytics-row" style="grid-template-columns:1fr 1fr;">
+        <div class="panel-card" style="margin:0;">
+          <h4 style="margin-bottom:0.5rem;">SMTP Email Diagnostics</h4>
+          <p style="font-size:0.84rem;margin-bottom:1rem;">Test live transactional email delivery for OTPs, invoices, and inquiry alerts.</p>
+          <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
+            <input type="email" id="smtp-test-email" class="vr-input" placeholder="recipient@example.com" style="flex:1;min-width:190px;padding:0.55rem 0.85rem;"/>
+            <button type="button" class="btn btn-primary btn-sm" onclick="window.ConsoleApp.runSmtpTest()">Send Test Email</button>
+          </div>
+          <div id="smtp-test-result" style="font-size:0.82rem;margin-top:0.75rem;"></div>
+        </div>
+
+        <div class="panel-card" style="margin:0;">
+          <h4 style="margin-bottom:0.5rem;">Database &amp; Cache Health</h4>
+          <p style="font-size:0.84rem;margin-bottom:1rem;">Verify PostgreSQL connectivity and flush server response cache immediately.</p>
+          <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.checkDbHealth()">Test PostgreSQL</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.clearServerCache()">Flush Cache</button>
+          </div>
+          <div id="db-health-result" style="font-size:0.82rem;margin-top:0.75rem;"></div>
+        </div>
+      </div>
+
+      <h3 style="margin:1.5rem 0 0.85rem;">Email Delivery Logs</h3>
+      <div class="table-container">
+        <table>
+          <thead><tr><th>Recipient</th><th>Type</th><th>Subject</th><th>Status</th><th>Timestamp</th></tr></thead>
+          <tbody id="email-logs-tbody"></tbody>
+        </table>
+      </div>
+
+      <h3 style="margin:1.5rem 0 0.85rem;">Security Audit Trail</h3>
+      <div class="table-container">
+        <table>
+          <thead><tr><th>Actor</th><th>Action</th><th>Target</th><th>Details</th><th>IP</th><th>Timestamp</th></tr></thead>
+          <tbody id="audit-logs-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- MODAL: INQUIRY REPLY -->
+<div class="vr-modal-backdrop" id="reply-modal">
+  <div class="vr-modal-box">
+    <h3 style="margin-bottom:0.35rem;">Reply to Client Inquiry</h3>
+    <p style="font-size:0.85rem;margin-bottom:1.25rem;" id="reply-client-meta"></p>
+    <form id="inquiry-reply-form">
+      <input type="hidden" id="reply-inq-id"/>
+      <div class="c-field" style="margin-bottom:1rem;"><label>Email Subject*</label><input type="text" id="reply-subject" required/></div>
+      <div class="c-field" style="margin-bottom:1.25rem;"><label>Message*</label><textarea id="reply-message" rows="5" required placeholder="Write your response or quote..."></textarea></div>
+      <div style="display:flex;justify-content:flex-end;gap:0.65rem;">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('reply-modal').classList.remove('open')">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm" id="reply-send-btn">Send Email Reply →</button>
       </div>
     </form>
-
-    <h3 style="margin-bottom:1.5rem">Existing Products</h3>
-    <div class="table-container">
-      <table>
-        <thead>
-          <tr>
-            <th>Thumbnail</th>
-            <th>Title</th>
-            <th>Category</th>
-            <th>Visibility</th>
-            <th>Price (Original / Discount)</th>
-            <th>Tech Stack</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody id="store-rows">
-          <!-- Populated by JS -->
-        </tbody>
-      </table>
-    </div>
-  </div>
-
-  <!-- SECTION: USER ACCESS CONTROL -->
-  <div id="section-access" class="admin-section">
-    <h3 style="margin-bottom:1.5rem">Grant Project Access</h3>
-    <form class="admin-form" onsubmit="handleAccessSubmit(event)">
-      <div class="form-grid">
-        <div class="form-group">
-          <label for="access-user">Select Registered User*</label>
-          <select id="access-user" required>
-            <option value="">-- Choose User --</option>
-            <!-- Populated by JS -->
-          </select>
-        </div>
-        <div class="form-group">
-          <label for="access-project">Choose Project / Product Title*</label>
-          <select id="access-project" required onchange="autoPopulateProjectLink()">
-            <option value="">-- Choose Product --</option>
-            <!-- Populated by JS -->
-          </select>
-        </div>
-        <div class="form-group" style="grid-column: span 2">
-          <label for="access-link">Google Drive / Source Code URL*</label>
-          <input type="url" id="access-link" required placeholder="https://drive.google.com/drive/folders/..."/>
-        </div>
-        <div class="form-group" style="grid-column: span 2">
-          <label for="access-guide-link">Setup & Build Guide URL (Google Doc, Notion, etc.)</label>
-          <input type="url" id="access-guide-link" placeholder="https://docs.google.com/document/..."/>
-        </div>
-      </div>
-      <button type="submit" class="btn btn-primary btn-sm">Grant Vault Access</button>
-    </form>
-
-    <h3 style="margin-bottom:1.5rem">Current Access Grants</h3>
-    <div class="table-container">
-      <table>
-        <thead>
-          <tr>
-            <th>User</th>
-            <th>Project Title</th>
-            <th>Access Link</th>
-            <th>Guide Link</th>
-            <th>Granted Date</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody id="access-rows">
-          <!-- Populated by JS -->
-        </tbody>
-      </table>
-    </div>
   </div>
 </div>
 
-<div class="status-toast" id="toast">
-  <span id="toast-icon">ℹ️</span>
-  <span id="toast-msg">Loading...</span>
-</div>
-
-<footer class="site-footer">
-  <div class="footer-top">
-    <div class="footer-brand"><a href="index.html" class="logo">V<em> Royals</em> Studio</a><p>Premium digital development and cybersecurity services.</p></div>
+<!-- MODAL: MANUAL SALE -->
+<div class="vr-modal-backdrop" id="manual-order-modal">
+  <div class="vr-modal-box">
+    <h3 style="margin-bottom:0.35rem;">Record Direct / Offline Sale</h3>
+    <p style="font-size:0.84rem;margin-bottom:1.25rem;">Log UPI, Instagram, or custom client deals into revenue analytics, unlock Vault access, and email an invoice.</p>
+    <form id="manual-order-form">
+      <div class="c-field" style="margin-bottom:0.9rem;">
+        <label>Customer Account*</label>
+        <select id="mo-user" required><option value="">-- Select Registered Client --</option></select>
+      </div>
+      <div class="c-field" style="margin-bottom:0.9rem;">
+        <label>Store Product (Optional)</label>
+        <select id="mo-product"><option value="">-- Custom Service / Deal --</option></select>
+      </div>
+      <div class="c-field" style="margin-bottom:0.9rem;">
+        <label>Title / Description*</label>
+        <input type="text" id="mo-title" required placeholder="e.g. Custom Security Audit or CipherKeep Pro"/>
+      </div>
+      <div class="c-field" style="margin-bottom:0.9rem;">
+        <label>Total Amount Collected (₹)*</label>
+        <input type="number" step="0.01" id="mo-amount" required placeholder="999"/>
+      </div>
+      <div class="c-field" style="margin-bottom:0.9rem;">
+        <label>Internal Notes</label>
+        <input type="text" id="mo-notes" placeholder="UPI Ref / Instagram handle"/>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:0.5rem;margin-bottom:1.25rem;font-size:0.86rem;">
+        <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;"><input type="checkbox" id="mo-grant-vault" checked style="accent-color:var(--accent);"/> Unlock selected product in Client Vault</label>
+        <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;"><input type="checkbox" id="mo-send-inv" checked style="accent-color:var(--accent);"/> Email official invoice to client</label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:0.65rem;">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('manual-order-modal').classList.remove('open')">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Record Sale</button>
+      </div>
+    </form>
   </div>
-  <div class="footer-bottom"><p>© <span id="footer-year">2026</span> V Royals Studio.</p></div>
-</footer>
+</div>
 
 <script src="js/shared.js"></script>
-<script>
-  // Global States
-  let pricingData = [];
-  let storeProducts = [];
-  let usersList = [];
-  let accessGrants = [];
-
-  function switchTab(tabId) {
-    document.querySelectorAll('.admin-tab').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.admin-section').forEach(s => s.classList.remove('active'));
-    
-    // Find button
-    const btn = Array.from(document.querySelectorAll('.admin-tab')).find(b => b.onclick.toString().includes(`'${tabId}'`));
-    if (btn) btn.classList.add('active');
-    
-    const sec = document.getElementById(`section-${tabId}`);
-    if (sec) sec.classList.add('active');
-  }
-
-  function showToast(msg, type = 'info') {
-    const toast = document.getElementById('toast');
-    const msgEl = document.getElementById('toast-msg');
-    const iconEl = document.getElementById('toast-icon');
-    
-    toast.className = `status-toast visible ${type}`;
-    msgEl.textContent = msg;
-    
-    if (type === 'success') iconEl.textContent = '✅';
-    else if (type === 'error') iconEl.textContent = '❌';
-    else iconEl.textContent = 'ℹ️';
-
-    setTimeout(() => {
-      toast.classList.remove('visible');
-    }, 3500);
-  }
-
-  // Load Pricing
-  async function loadPricing() {
-    try {
-      const resp = await fetch('/api/admin/pricing');
-      pricingData = await resp.json();
-      
-      const tbody = document.getElementById('pricing-rows');
-      tbody.innerHTML = '';
-      
-      pricingData.forEach(p => {
-        const tr = document.createElement('tr');
-        tr.id = `row-${p.id}`;
-        tr.innerHTML = `
-          <td>
-            <div id="name-container-${p.id}" style="display:flex; align-items:center;">
-              <span id="name-display-${p.id}" style="font-weight:600">${p.service_name}</span>
-              <span id="name-edit-btn-${p.id}" class="edit-pencil" style="cursor:pointer; font-size:0.9rem; opacity:0.5; margin-left:0.5rem;" onclick="enableNameEdit(${p.id}, '${p.service_name.replace(/'/g, "\\'")}')" title="Edit Name">✏️</span>
-            </div>
-          </td>
-          <td>
-            <div id="cat-container-${p.id}" style="display:flex; align-items:center;">
-              <span id="cat-display-${p.id}" class="badge">${p.category.toUpperCase()}</span>
-              <span id="cat-edit-btn-${p.id}" class="edit-pencil" style="cursor:pointer; font-size:0.9rem; opacity:0.5; margin-left:0.5rem;" onclick="enableCatEdit(${p.id}, '${p.category}')" title="Edit Category">✏️</span>
-            </div>
-          </td>
-          <td><input type="number" id="base-${p.id}" value="${p.base_price}" oninput="queueAutoUpdate(${p.id})" style="background:var(--surface2); border:1px solid var(--border); color:#fff; border-radius:5px; padding:0.4rem; width:100px; transition: border-color 0.2s"/></td>
-          <td><input type="number" id="sale-${p.id}" value="${p.sale_price || ''}" placeholder="No discount" oninput="queueAutoUpdate(${p.id})" style="background:var(--surface2); border:1px solid var(--border); color:#fff; border-radius:5px; padding:0.4rem; width:100px; transition: border-color 0.2s"/></td>
-          <td>
-            <div style="display:flex; align-items:center; justify-content:space-between; width:100%">
-              <span id="status-${p.id}" style="font-size:0.85rem; color:var(--muted); font-weight: 500;">Saved</span>
-              <button class="btn btn-ghost btn-sm" style="padding:0.3rem 0.5rem; font-size:0.75rem; border-color:rgba(255,255,255,0.05); color:var(--accent2); margin-left:1rem" onclick="deletePricing(${p.id}, '${p.service_name.replace(/'/g, "\\'")}')" title="Delete Service">🗑️</button>
-            </div>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
-    } catch (e) {
-      showToast("Failed to load pricing table", "error");
-    }
-  }
-
-  function enableNameEdit(id, currentName) {
-    const container = document.getElementById(`name-container-${id}`);
-    if (!container) return;
-    container.innerHTML = `
-      <input type="text" id="name-input-${id}" value="${currentName}" oninput="queueAutoUpdate(${id})" style="background:var(--surface2); border:1px solid var(--accent); color:#fff; border-radius:5px; padding:0.25rem 0.5rem; width:180px; font-size:0.9rem;"/>
-    `;
-    const nameInput = document.getElementById(`name-input-${id}`);
-    if (nameInput) nameInput.focus();
-  }
-
-  function enableCatEdit(id, currentCat) {
-    const container = document.getElementById(`cat-container-${id}`);
-    if (!container) return;
-    container.innerHTML = `
-      <select id="cat-select-${id}" onchange="queueAutoUpdate(${id})" style="background:var(--surface2); border:1px solid var(--accent); color:#fff; border-radius:5px; padding:0.25rem 0.5rem; width:130px; font-size:0.9rem;">
-        <option value="web" ${currentCat === 'web' ? 'selected' : ''}>WEB</option>
-        <option value="project" ${currentCat === 'project' ? 'selected' : ''}>PROJECT</option>
-        <option value="cybersecurity" ${currentCat === 'cybersecurity' ? 'selected' : ''}>CYBERSECURITY</option>
-      </select>
-    `;
-    const catSelect = document.getElementById(`cat-select-${id}`);
-    if (catSelect) catSelect.focus();
-  }
-
-  let pricingDebounceTimers = {};
-  
-  function queueAutoUpdate(id) {
-    const statusEl = document.getElementById(`status-${id}`);
-    if (statusEl) {
-      statusEl.textContent = "Typing...";
-      statusEl.style.color = "var(--accent)";
-    }
-    
-    if (pricingDebounceTimers[id]) {
-      clearTimeout(pricingDebounceTimers[id]);
-    }
-    
-    pricingDebounceTimers[id] = setTimeout(async () => {
-      await updatePriceSilent(id);
-    }, 1000); // 1-second debounce
-  }
-
-  async function updatePriceSilent(id) {
-    const baseInput = document.getElementById(`base-${id}`);
-    const saleInput = document.getElementById(`sale-${id}`);
-    const statusEl = document.getElementById(`status-${id}`);
-    
-    if (!baseInput || !saleInput) return false;
-    
-    const base = baseInput.value;
-    const sale = saleInput.value;
-    
-    const p = pricingData.find(item => item.id === id) || {};
-    
-    const nameInput = document.getElementById(`name-input-${id}`);
-    const service_name = nameInput ? nameInput.value : p.service_name;
-    
-    const catSelect = document.getElementById(`cat-select-${id}`);
-    const category = catSelect ? catSelect.value : p.category;
-    
-    if (statusEl) {
-      statusEl.textContent = "Saving...";
-      statusEl.style.color = "var(--accent)";
-    }
-    
-    baseInput.style.borderColor = 'var(--accent)';
-    saleInput.style.borderColor = 'var(--accent)';
-    
-    try {
-      const resp = await fetch('/api/admin/pricing/update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          id, 
-          base_price: parseFloat(base), 
-          sale_price: sale ? parseFloat(sale) : '',
-          service_name,
-          category
-        })
-      });
-      const result = await resp.json();
-      if (result.success) {
-        if (statusEl) {
-          statusEl.textContent = "Saved ✓";
-          statusEl.style.color = "var(--green)";
-        }
-        baseInput.style.borderColor = 'var(--green)';
-        saleInput.style.borderColor = 'var(--green)';
-        setTimeout(() => {
-          baseInput.style.borderColor = 'var(--border)';
-          saleInput.style.borderColor = 'var(--border)';
-        }, 1500);
-        
-        if (p) {
-          p.base_price = base;
-          p.sale_price = sale;
-          p.service_name = service_name;
-          p.category = category;
-        }
-        return true;
-      } else {
-        if (statusEl) {
-          statusEl.textContent = "Error ✗";
-          statusEl.style.color = "var(--accent2)";
-        }
-        baseInput.style.borderColor = 'var(--accent2)';
-        saleInput.style.borderColor = 'var(--accent2)';
-        showToast(result.error || "Failed to update price", "error");
-        return false;
-      }
-    } catch(e) {
-      if (statusEl) {
-        statusEl.textContent = "Error ✗";
-        statusEl.style.color = "var(--accent2)";
-      }
-      baseInput.style.borderColor = 'var(--accent2)';
-      saleInput.style.borderColor = 'var(--accent2)';
-      showToast("Error updating price", "error");
-      return false;
-    }
-  }
-
-  async function updateAllPrices() {
-    const updates = [];
-    pricingData.forEach(p => {
-      const baseInput = document.getElementById(`base-${p.id}`);
-      const saleInput = document.getElementById(`sale-${p.id}`);
-      
-      const nameInput = document.getElementById(`name-input-${p.id}`);
-      const service_name = nameInput ? nameInput.value : p.service_name;
-      
-      const catSelect = document.getElementById(`cat-select-${p.id}`);
-      const category = catSelect ? catSelect.value : p.category;
-      
-      if (baseInput && saleInput) {
-        updates.push({
-          id: p.id,
-          base_price: parseFloat(baseInput.value),
-          sale_price: saleInput.value ? parseFloat(saleInput.value) : '',
-          service_name,
-          category
-        });
-        
-        const statusEl = document.getElementById(`status-${p.id}`);
-        if (statusEl) {
-          statusEl.textContent = "Saving...";
-          statusEl.style.color = "var(--accent)";
-        }
-        baseInput.style.borderColor = 'var(--accent)';
-        saleInput.style.borderColor = 'var(--accent)';
-      }
-    });
-    
-    try {
-      showToast("Saving all prices...", "info");
-      const resp = await fetch('/api/admin/pricing/batch-update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates)
-      });
-      const result = await resp.json();
-      if (result.success) {
-        showToast("All service prices updated successfully!", "success");
-        pricingData.forEach((p, idx) => {
-          const u = updates[idx];
-          p.base_price = u.base_price;
-          p.sale_price = u.sale_price;
-          p.service_name = u.service_name;
-          p.category = u.category;
-          
-          const baseInput = document.getElementById(`base-${p.id}`);
-          const saleInput = document.getElementById(`sale-${p.id}`);
-          const statusEl = document.getElementById(`status-${p.id}`);
-          
-          if (statusEl) {
-            statusEl.textContent = "Saved ✓";
-            statusEl.style.color = "var(--green)";
-          }
-          if (baseInput) baseInput.style.borderColor = 'var(--green)';
-          if (saleInput) saleInput.style.borderColor = 'var(--green)';
-          
-          setTimeout(() => {
-            if (baseInput) baseInput.style.borderColor = 'var(--border)';
-            if (saleInput) saleInput.style.borderColor = 'var(--border)';
-          }, 1500);
-        });
-      } else {
-        showToast(result.error || "Failed to update all prices", "error");
-        pricingData.forEach(p => {
-          const statusEl = document.getElementById(`status-${p.id}`);
-          if (statusEl) {
-            statusEl.textContent = "Error ✗";
-            statusEl.style.color = "var(--accent2)";
-          }
-        });
-      }
-    } catch(e) {
-      showToast("Error updating all prices", "error");
-      pricingData.forEach(p => {
-        const statusEl = document.getElementById(`status-${p.id}`);
-        if (statusEl) {
-          statusEl.textContent = "Error ✗";
-          statusEl.style.color = "var(--accent2)";
-        }
-      });
-    }
-  }
-
-  function addNewPriceRow() {
-    const tbody = document.getElementById('pricing-rows');
-    const tempId = 'new-' + Date.now();
-    
-    const tr = document.createElement('tr');
-    tr.id = `row-${tempId}`;
-    tr.innerHTML = `
-      <td>
-        <input type="text" id="name-${tempId}" placeholder="Service Name" style="background:var(--surface2); border:1px solid var(--accent); color:#fff; border-radius:5px; padding:0.4rem; width:220px"/>
-      </td>
-      <td>
-        <select id="cat-${tempId}" style="background:var(--surface2); border:1px solid var(--accent); color:#fff; border-radius:5px; padding:0.4rem; width:140px">
-          <option value="web">WEB</option>
-          <option value="project">PROJECT</option>
-          <option value="cybersecurity">CYBERSECURITY</option>
-        </select>
-      </td>
-      <td>
-        <input type="number" id="base-${tempId}" placeholder="Base Price" style="background:var(--surface2); border:1px solid var(--accent); color:#fff; border-radius:5px; padding:0.4rem; width:100px"/>
-      </td>
-      <td>
-        <input type="number" id="sale-${tempId}" placeholder="Discount Price" style="background:var(--surface2); border:1px solid var(--accent); color:#fff; border-radius:5px; padding:0.4rem; width:100px"/>
-      </td>
-      <td>
-        <div class="action-btn-group">
-          <button class="btn btn-primary btn-sm" style="padding:0.3rem 0.6rem; font-size:0.75rem;" onclick="saveNewPriceRow('${tempId}')">✓ Save</button>
-          <button class="btn btn-ghost btn-sm" style="padding:0.3rem 0.6rem; font-size:0.75rem; border-color:var(--accent2); color:var(--accent2)" onclick="cancelNewPriceRow('${tempId}')">✕</button>
-        </div>
-      </td>
-    `;
-    tbody.appendChild(tr);
-    const nameInput = document.getElementById(`name-${tempId}`);
-    if (nameInput) nameInput.focus();
-  }
-
-  function cancelNewPriceRow(tempId) {
-    const row = document.getElementById(`row-${tempId}`);
-    if (row) row.remove();
-  }
-
-  async function saveNewPriceRow(tempId) {
-    const nameInput = document.getElementById(`name-${tempId}`);
-    const catSelect = document.getElementById(`cat-${tempId}`);
-    const baseInput = document.getElementById(`base-${tempId}`);
-    const saleInput = document.getElementById(`sale-${tempId}`);
-    
-    if (!nameInput || !baseInput) return;
-    
-    const name = nameInput.value.trim();
-    const category = catSelect.value;
-    const base = baseInput.value;
-    const sale = saleInput.value;
-    
-    if (!name) {
-      showToast("Please enter a service name", "error");
-      nameInput.focus();
-      return;
-    }
-    if (!base) {
-      showToast("Please enter a base price", "error");
-      baseInput.focus();
-      return;
-    }
-    
-    try {
-      showToast("Adding new service...", "info");
-      const resp = await fetch('/api/admin/pricing/add', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          service_name: name,
-          category: category,
-          base_price: parseFloat(base),
-          sale_price: sale ? parseFloat(sale) : ''
-        })
-      });
-      const result = await resp.json();
-      if (result.success) {
-        showToast("Service added successfully!", "success");
-        loadPricing();
-      } else {
-        showToast(result.error || "Failed to add service", "error");
-      }
-    } catch (e) {
-      showToast("Error adding service", "error");
-    }
-  }
-
-  async function deletePricing(id, name) {
-    if (!confirm(`Are you sure you want to delete "${name}"?`)) return;
-    try {
-      showToast(`Deleting ${name}...`, "info");
-      const resp = await fetch(`/api/admin/pricing/delete/${id}`, {
-        method: 'POST'
-      });
-      const result = await resp.json();
-      if (result.success) {
-        showToast("Service deleted successfully", "success");
-        loadPricing();
-      } else {
-        showToast(result.error || "Failed to delete service", "error");
-      }
-    } catch (e) {
-      showToast("Error deleting service", "error");
-    }
-  }
-
-  // Store Management
-  async function loadStore() {
-    try {
-      const resp = await fetch('/api/store?all=true'); // Fetch all products for admin console
-      storeProducts = await resp.json();
-      
-      // Populate Table
-      const tbody = document.getElementById('store-rows');
-      tbody.innerHTML = '';
-      
-      storeProducts.forEach(p => {
-        const visibilityBadge = p.is_public ? 
-          '<span class="badge badge-green">PUBLIC</span>' : 
-          '<span class="badge" style="background:rgba(255,255,255,0.05); color:var(--muted)">PRIVATE</span>';
-          
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td><img src="${p.thumbnail}" alt="${p.title}" style="width:60px; height:36px; object-fit:cover; border-radius:4px; border:1px solid var(--border)"/></td>
-          <td style="font-weight:600">${p.title}</td>
-          <td><span class="badge badge-gold">${p.category.toUpperCase()}</span></td>
-          <td>${visibilityBadge}</td>
-          <td class="mono">₹${p.sale_price} ${p.sale_price < p.original_price ? `<span style="text-decoration:line-through;color:var(--muted);font-size:0.75rem">₹${p.original_price}</span>` : ''}</td>
-          <td style="font-size:0.8rem; color:var(--muted)">${p.tech_stack || '-'}</td>
-          <td>
-            <div class="action-btn-group">
-              <button class="btn btn-ghost btn-sm" style="padding:0.3rem 0.6rem; font-size:0.75rem; border-color:var(--accent)" onclick="editStoreProduct('${p.id}')">Edit</button>
-              <button class="btn btn-ghost btn-sm" style="padding:0.3rem 0.6rem; font-size:0.75rem; border-color:var(--accent2)" onclick="deleteStoreProduct('${p.id}')">Delete</button>
-            </div>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
-
-      // Also populate the product dropdown in User Access section
-      const projectSelect = document.getElementById('access-project');
-      projectSelect.innerHTML = '<option value="">-- Choose Product --</option>';
-      storeProducts.forEach(p => {
-        projectSelect.innerHTML += `<option value="${p.title}">${p.title}</option>`;
-      });
-
-    } catch (e) {
-      showToast("Failed to load store items", "error");
-    }
-  }
-
-  function editStoreProduct(id) {
-    const p = storeProducts.find(item => item.id === id);
-    if (!p) return;
-    
-    document.getElementById('store-item-id').value = p.id;
-    document.getElementById('store-title').value = p.title;
-    document.getElementById('store-category').value = p.category;
-    document.getElementById('store-price').value = p.original_price;
-    document.getElementById('store-sale-price').value = p.sale_price < p.original_price ? p.sale_price : '';
-    document.getElementById('store-thumbnail').value = p.thumbnail;
-    document.getElementById('store-tech').value = p.tech_stack || '';
-    document.getElementById('store-desc').value = p.description || '';
-    document.getElementById('store-source-link').value = p.source_code_link || '';
-    document.getElementById('store-guide-link').value = p.guide_link || '';
-    document.getElementById('store-is-public').checked = p.is_public;
-    
-    document.getElementById('store-form-title').textContent = "Edit Store Product";
-    document.getElementById('store-submit-btn').textContent = "Update Product";
-    document.getElementById('store-cancel-btn').style.display = "inline-block";
-    
-    // Scroll to form
-    document.getElementById('store-product-form').scrollIntoView({ behavior: 'smooth' });
-  }
-
-  function resetStoreForm() {
-    document.getElementById('store-item-id').value = '';
-    document.getElementById('store-product-form').reset();
-    document.getElementById('store-is-public').checked = true;
-    document.getElementById('store-source-link').value = '';
-    document.getElementById('store-guide-link').value = '';
-    document.getElementById('store-form-title').textContent = "Add Store Product";
-    document.getElementById('store-submit-btn').textContent = "Save Product";
-    document.getElementById('store-cancel-btn').style.display = "none";
-  }
-
-  function cleanThumbnailUrl(url) {
-    if (!url) return url;
-    url = url.trim();
-    // Extract ID from standard sharing URL: drive.google.com/file/d/FILE_ID/view...
-    const matchD = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-    if (matchD && matchD[1]) {
-      return `https://lh3.googleusercontent.com/d/${matchD[1]}`;
-    }
-    // Extract ID from direct URL queries: id=FILE_ID
-    const matchQuery = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-    if (matchQuery && matchQuery[1]) {
-      return `https://lh3.googleusercontent.com/d/${matchQuery[1]}`;
-    }
-    return url;
-  }
-
-  async function handleStoreSubmit(e) {
-    e.preventDefault();
-    const id = document.getElementById('store-item-id').value;
-    
-    const rawThumb = document.getElementById('store-thumbnail').value;
-    const thumbnail_url = cleanThumbnailUrl(rawThumb);
-    
-    const payload = {
-      title: document.getElementById('store-title').value,
-      category: document.getElementById('store-category').value,
-      price: parseFloat(document.getElementById('store-price').value),
-      sale_price: document.getElementById('store-sale-price').value ? parseFloat(document.getElementById('store-sale-price').value) : '',
-      thumbnail_url: thumbnail_url,
-      tech_stack: document.getElementById('store-tech').value,
-      description: document.getElementById('store-desc').value,
-      source_code_link: document.getElementById('store-source-link').value,
-      guide_link: document.getElementById('store-guide-link').value,
-      is_public: document.getElementById('store-is-public').checked
-    };
-
-    const url = id ? `/api/admin/store/update/${id}` : '/api/admin/store/add';
-    
-    try {
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const res = await resp.json();
-      if (res.success) {
-        showToast(id ? "Product updated successfully!" : "New product added successfully!", "success");
-        resetStoreForm();
-        loadStore();
-      } else {
-        showToast(res.error || "Failed to save product", "error");
-      }
-    } catch(err) {
-      showToast("Error saving product details", "error");
-    }
-  }
-
-  async function deleteStoreProduct(id) {
-    if (!confirm("Are you sure you want to delete this product? This will remove it from the catalog.")) return;
-    try {
-      const resp = await fetch(`/api/admin/store/delete/${id}`, { method: 'POST' });
-      const res = await resp.json();
-      if (res.success) {
-        showToast("Product deleted successfully", "success");
-        loadStore();
-      } else {
-        showToast(res.error || "Deletion failed", "error");
-      }
-    } catch(e) {
-      showToast("Error deleting product", "error");
-    }
-  }
-
-  // User Access Control
-  async function loadUsers() {
-    try {
-      const resp = await fetch('/api/admin/users');
-      usersList = await resp.json();
-      
-      const select = document.getElementById('access-user');
-      select.innerHTML = '<option value="">-- Choose User --</option>';
-      usersList.forEach(u => {
-        select.innerHTML += `<option value="${u.id}">${u.email} (${u.full_name || 'No Name'})</option>`;
-      });
-    } catch (e) {
-      console.error("Users list load failed", e);
-    }
-  }
-
-  async function loadAccessGrants() {
-    try {
-      const resp = await fetch('/api/admin/access');
-      accessGrants = await resp.json();
-      
-      const tbody = document.getElementById('access-rows');
-      tbody.innerHTML = '';
-      
-      accessGrants.forEach(g => {
-        const dateStr = g.created_at ? new Date(g.created_at).toLocaleDateString() : '-';
-        const guideLinkHtml = g.guide_link ? 
-          `<a href="${g.guide_link}" target="_blank" style="color:var(--accent2); font-size:0.85rem; text-decoration:underline">Guide Link</a>` : 
-          '<span style="color:var(--muted)">-</span>';
-          
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td>
-            <div style="font-weight:600">${g.full_name || 'User'}</div>
-            <div style="font-size:0.75rem; color:var(--muted)">${g.email}</div>
-          </td>
-          <td><span class="badge">${g.title}</span></td>
-          <td><a href="${g.drive_link}" target="_blank" style="color:var(--accent); font-size:0.85rem; text-decoration:underline">Drive Link</a></td>
-          <td>${guideLinkHtml}</td>
-          <td class="mono" style="font-size:0.8rem">${dateStr}</td>
-          <td>
-            <button class="btn btn-ghost btn-sm" style="padding:0.3rem 0.6rem; font-size:0.75rem; border-color:var(--accent2)" onclick="revokeAccess(${g.id})">Revoke</button>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
-    } catch (e) {
-      showToast("Failed to load access list", "error");
-    }
-  }
-
-  function autoPopulateProjectLink() {
-    const proj = document.getElementById('access-project').value;
-    const linkInput = document.getElementById('access-link');
-    const guideInput = document.getElementById('access-guide-link');
-    
-    // Find the product in storeProducts list matching the title
-    const p = storeProducts.find(item => item.title === proj);
-    if (p) {
-      linkInput.value = p.source_code_link || "";
-      guideInput.value = p.guide_link || "";
-    } else {
-      linkInput.value = "";
-      guideInput.value = "";
-    }
-  }
-
-  async function handleAccessSubmit(e) {
-    e.preventDefault();
-    const payload = {
-      user_id: parseInt(document.getElementById('access-user').value),
-      title: document.getElementById('access-project').value,
-      drive_link: document.getElementById('access-link').value,
-      guide_link: document.getElementById('access-guide-link').value
-    };
-
-    try {
-      const resp = await fetch('/api/admin/access/grant', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const res = await resp.json();
-      if (res.success) {
-        showToast("Project access granted successfully!", "success");
-        document.getElementById('access-link').value = '';
-        document.getElementById('access-guide-link').value = '';
-        document.getElementById('access-project').value = '';
-        loadAccessGrants();
-      } else {
-        showToast(res.error || "Failed to grant access", "error");
-      }
-    } catch (err) {
-      showToast("Error granting access", "error");
-    }
-  }
-
-  async function revokeAccess(id) {
-    if (!confirm("Are you sure you want to revoke this user's project access?")) return;
-    try {
-      const resp = await fetch(`/api/admin/access/revoke/${id}`, { method: 'POST' });
-      const res = await resp.json();
-      if (res.success) {
-        showToast("Access revoked successfully", "success");
-        loadAccessGrants();
-      } else {
-        showToast(res.error || "Revocation failed", "error");
-      }
-    } catch (e) {
-      showToast("Error revoking access", "error");
-    }
-  }
-
-  // Initialization
-  window.addEventListener('DOMContentLoaded', () => {
-    loadPricing();
-    loadStore();
-    loadUsers();
-    loadAccessGrants();
-  });
-</script>
+<script src="js/console.js"></script>
 </body>
 </html>

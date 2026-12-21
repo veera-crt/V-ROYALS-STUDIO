@@ -3,143 +3,393 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <meta name="description" content="V Royals Studio — Premium Web Development, Project Development & Cybersecurity services. Build your brand with royal precision."/>
-  <title>V Royals Studio — Premium Development & Cybersecurity Platform</title>
-  <link rel="icon" type="image/png" href="assets/images/favicon.png" />
+  <meta name="csrf-token" content="{{ csrf_token() }}"/>
+  <meta name="description" content="V Royals Studio — Web Development, Custom Software Engineering &amp; Cybersecurity Audits."/>
+  <title>V Royals Studio — Engineering &amp; Cybersecurity</title>
+  <link rel="icon" type="image/png" href="assets/images/favicon.png"/>
 
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,400;1,700&family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:ital,wght@0,300;0,400;0,500;0,600;1,400&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,700&family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
   <link rel="stylesheet" href="css/vroyals_theme.css"/>
   <script>
     (function() {
       try {
         const u = sessionStorage.getItem('vroyals_user');
-        if (u && JSON.parse(u).logged_in) {
-          document.documentElement.classList.add('user-logged-in');
-        }
+        if (u && JSON.parse(u).logged_in) document.documentElement.classList.add('user-logged-in');
       } catch(e) {}
     })();
   </script>
   <style>
-    /* ── HOME PAGE SPECIFIC ── */
+    /* ── HERO SECTION + 4-IMAGE CIRCULAR SLIDESHOW ── */
     .hero {
-      min-height: 100svh;
-      display: flex; flex-direction: column; justify-content: center;
-      padding-top: 140px;
-      background: 
-        linear-gradient(to right, rgba(5,5,8,0.95) 20%, rgba(5,5,8,0.7) 50%, rgba(5,5,8,0.1) 100%),
-        url('assets/images/hero_bg.png') center/cover no-repeat;
+      min-height: 92svh;
+      display: flex;
+      align-items: center;
+      padding: 118px 0 68px;
       position: relative;
+      overflow: hidden;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
     }
-    .hero-inner { max-width: 860px; }
-    .hero-eyebrow { display: flex; align-items: center; gap: 1rem; margin-bottom: 2rem; }
-    .hero-eyebrow .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: pulse 2s infinite; }
-    .hero-eyebrow span { font-size: 0.8rem; color: var(--muted); }
-    @keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.5;transform:scale(1.3)} }
+    .hero-bg-slideshow {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    .hero-bg-track {
+      display: flex;
+      width: 500%;
+      height: 100%;
+      will-change: transform;
+      transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .hero-bg-slide {
+      width: 20%;
+      height: 100%;
+      flex-shrink: 0;
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+    }
+    .hero-bg-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      background:
+        linear-gradient(108deg, rgba(5, 5, 8, 0.96) 32%, rgba(5, 5, 8, 0.82) 62%, rgba(5, 5, 8, 0.62) 100%),
+        linear-gradient(to top, var(--bg) 0%, transparent 32%);
+      pointer-events: none;
+    }
+    .hero-grid {
+      position: relative;
+      z-index: 2;
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 3rem;
+      align-items: center;
+    }
+    .hero-left {
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+    .hero-top-pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .hero-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      padding: 0.38rem 0.9rem;
+      border-radius: 999px;
+      background: rgba(13, 13, 20, 0.86);
+      border: 1px solid var(--border-hi);
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--text);
+    }
+    .hero-status-pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      animation: pulse-live 2s infinite;
+    }
+    .hero-welcome-pill {
+      display: none;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.38rem 0.95rem;
+      border-radius: 999px;
+      background: rgba(245, 197, 24, 0.1);
+      border: 1px solid rgba(245, 197, 24, 0.35);
+      font-size: 0.78rem;
+      color: var(--text);
+    }
+    .hero-title {
+      font-family: var(--font-display);
+      font-size: clamp(2.55rem, 5.2vw, 4.45rem);
+      font-weight: 700;
+      line-height: 1.05;
+      letter-spacing: -0.035em;
+    }
+    .hero-title .serif-gold {
+      font-family: var(--font-serif);
+      font-style: italic;
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .hero-desc {
+      max-width: 540px;
+      font-size: clamp(1rem, 1.35vw, 1.14rem);
+      color: #b4b4c2;
+      line-height: 1.65;
+    }
+    .hero-ctas {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+      align-items: center;
+      margin-top: 0.25rem;
+    }
 
-    .hero h1 { margin-bottom: 1.75rem; }
-    .hero h1 .line-accent { color: var(--accent); }
-    .hero-action-row { display: flex; align-items: flex-end; gap: 8rem; margin-top: 2.5rem; }
-    .hero-desc { font-size: 1.15rem; max-width: 520px; margin-bottom: 0; }
-    .hero-ctas { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 0; }
-    .hero-stats { display: flex; gap: 3.5rem; padding-top: 0; border-top: none; max-width: none; border-left: 1px solid var(--border); padding-left: 5rem; }
-    .stat-num  { font-family: 'Syne', sans-serif; font-size: 2.2rem; font-weight: 800; color: var(--text); display: block; line-height: 1; margin-bottom: 0.25rem; }
-    .stat-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); }
+    /* Executive Telemetry Card on Right of Hero */
+    .hero-telemetry-card {
+      background: rgba(13, 13, 20, 0.88);
+      border: 1px solid var(--border-hi);
+      border-radius: var(--radius-lg);
+      padding: 1.75rem;
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+      position: relative;
+      overflow: hidden;
+    }
+    .hero-telemetry-card::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, var(--accent), var(--accent2));
+    }
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 0.9rem;
+    }
+    .stat-item {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1rem 1.05rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    .stat-num {
+      font-family: var(--font-heading);
+      font-size: clamp(1.55rem, 2.5vw, 2.05rem);
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.05;
+    }
+    .stat-label {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--muted);
+    }
 
-    /* ── SERVICES SECTION ── */
-    .services-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.25rem; }
-    .svc-icon { width: 54px; height: 54px; border-radius: 14px; display: flex; align-items: center; justify-content: center; font-size: 1.6rem; margin-bottom: 1.5rem; }
-    .svc-icon-video  { background: rgba(255,107,44,0.12); }
-    .svc-icon-web    { background: rgba(245,197,24,0.12); }
-    .svc-icon-design { background: rgba(99,102,241,0.12); }
-    .svc-link { color: var(--accent); font-size: 0.875rem; font-weight: 600; display: inline-flex; align-items: center; gap: 0.4rem; margin-top: 1.5rem; transition: gap 0.2s; }
-    .svc-link:hover { gap: 0.75rem; }
-    /* ── YOUTUBE SECTION ── */
-    .yt-section { display: grid; grid-template-columns: 1fr 1fr; gap: 4rem; align-items: center; }
-    .yt-embed { border-radius: var(--radius-md); overflow: hidden; aspect-ratio: 16/9; border: 1px solid var(--border); }
+    /* ── CAPABILITIES BENTO GRID (Bold Perimeter Cards) ── */
+    .cap-grid {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 1.25rem;
+      margin-top: 2.5rem;
+    }
+    .cap-span-6 { grid-column: span 6; }
+    .cap-span-4 { grid-column: span 4; }
+    .cap-header-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1.15rem;
+    }
+    .cap-num {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--accent);
+      letter-spacing: 0.16em;
+    }
+    .cap-pill {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      background: var(--surface2);
+    }
+    .cap-points {
+      list-style: none;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-top: 1.1rem;
+    }
+    .cap-points li {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+    }
+
+    /* ── CORE SERVICES GRID ── */
+    .services-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.35rem;
+      margin-top: 2.5rem;
+    }
+    .service-bento-card {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .service-bento-card p { flex: 1; margin-top: 0.6rem; font-size: 0.94rem; }
+
+    /* ── INTERACTIVE QUOTE CONFIGURATOR ── */
+    .estimator-panel {
+      background: var(--surface);
+      border: 1px solid var(--border-hi);
+      border-radius: var(--radius-xl);
+      padding: clamp(1.5rem, 4vw, 2.75rem);
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 2.25rem;
+      align-items: start;
+      position: relative;
+      overflow: hidden;
+    }
+    .estimator-panel::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, var(--accent), var(--accent2));
+    }
+    .est-option-list {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 0.75rem;
+      margin-top: 1.25rem;
+    }
+    .est-pkg-btn {
+      text-align: left;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.95rem 1rem;
+      color: var(--text);
+      transition: border-color 0.2s, transform 0.2s, box-shadow 0.2s;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .est-pkg-btn:hover { border-color: var(--accent2); transform: translateY(-2px); }
+    .est-pkg-btn.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1.5px var(--accent);
+      background: rgba(245, 197, 24, 0.06);
+    }
+    .est-summary-box {
+      background: var(--bg);
+      border: 1px solid var(--border-hi);
+      border-radius: var(--radius-md);
+      padding: 1.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+    .est-total-val {
+      font-family: var(--font-heading);
+      font-size: clamp(2rem, 3.5vw, 2.75rem);
+      font-weight: 700;
+      color: var(--accent);
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ── YOUTUBE & STORE PREVIEW ── */
+    .yt-section {
+      display: grid;
+      grid-template-columns: 1fr 1.08fr;
+      gap: 3.5rem;
+      align-items: center;
+    }
+    .yt-embed {
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      aspect-ratio: 16/9;
+      border: 1px solid var(--border-hi);
+      background: var(--surface);
+    }
     .yt-embed iframe { width: 100%; height: 100%; border: none; display: block; }
-    .yt-stats { display: flex; gap: 2.5rem; margin: 2rem 0; }
-    .yt-stat-num { display: block; font-family: 'Syne', sans-serif; font-size: 2.2rem; font-weight: 800; color: var(--accent); }
-    .yt-stat-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; }
+    .yt-stats { display: flex; gap: 2.5rem; margin: 1.75rem 0; flex-wrap: wrap; }
+    .yt-stat-num { display: block; font-family: var(--font-heading); font-size: 2rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+    .yt-stat-label { font-family: var(--font-mono); font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.12em; }
 
-    /* ── STORE PREVIEW ── */
-    .store-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.25rem; }
-    .store-card-footer { display: flex; justify-content: space-between; align-items: center; margin-top: auto; padding-top: 1.5rem; border-top: 1px solid var(--border); }
+    .store-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.35rem;
+    }
 
-    /* ── RESPONSIVE ── */
     @media (max-width: 1024px) {
-      .hero-action-row { flex-direction: column; align-items: flex-start; gap: 2.5rem; }
-      .hero-stats { border-left: none; padding-left: 0; border-top: 1px solid var(--border); padding-top: 2rem; width: 100%; justify-content: space-between; gap: 1rem; }
-      .services-grid { grid-template-columns: repeat(2, 1fr); }
-      .store-grid    { grid-template-columns: repeat(2, 1fr); }
+      .hero-grid { grid-template-columns: 1fr; gap: 2.5rem; }
+      .cap-span-6, .cap-span-4 { grid-column: span 6; }
+      .services-grid, .store-grid { grid-template-columns: repeat(2, 1fr); }
+      .estimator-panel { grid-template-columns: 1fr; }
+      .yt-section { grid-template-columns: 1fr; gap: 2.5rem; }
     }
     @media (max-width: 768px) {
-      .hero-stats    { flex-wrap: wrap; gap: 2rem; justify-content: flex-start; }
-      .services-grid { grid-template-columns: 1fr; }
-      .yt-section    { grid-template-columns: 1fr; gap: 2.5rem; }
-      .store-grid    { grid-template-columns: 1fr; }
+      .hero { padding: 98px 0 54px; }
+      .cap-span-6, .cap-span-4 { grid-column: span 12; }
+      .services-grid, .store-grid, .est-option-list { grid-template-columns: 1fr; }
     }
     @media (max-width: 480px) {
       .hero-ctas { flex-direction: column; width: 100%; }
-      .hero-ctas .btn { width: 100%; justify-content: center; }
-      .hero-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.5rem; }
-      .yt-stats { display: grid; grid-template-columns: 1fr; gap: 1.5rem; }
+      .hero-ctas .btn { width: 100%; }
+      .hero-stats { grid-template-columns: repeat(2, 1fr); }
     }
   </style>
 </head>
 <body>
 
-<!-- ── NAV ── -->
 <nav id="main-nav">
-  <a href="index.html" class="logo">V<em> Royals</em> Studio</a>
-  <ul class="nav-links">
-    <li><a href="index.html">Home</a></li>
-    <li><a href="services.html">Services</a></li>
-    <li><a href="youtube.html">YouTube</a></li>
-    <li><a href="projects.html">Store</a></li>
-    <li><a href="about.html">About</a></li>
-    <li class="nav-logged-out"><a href="login.html">Login</a></li>
-    <li class="nav-logged-in"><a href="my-reels.html" style="color:var(--accent); font-weight:600">Your Items</a></li>
-    <li class="nav-logged-in nav-profile">
-      <div style="display:flex; align-items:center; gap:0.6rem; background:rgba(255,255,255,0.05); padding:0.4rem 0.8rem; border-radius:30px; border:1px solid var(--border); margin-left:0.5rem">
-        <span class="user-avatar-placeholder">👤</span>
-        <span class="user-name-placeholder" style="font-size:0.8rem; font-weight:600">User</span>
-        <a href="/api/logout" onclick="event.preventDefault(); if (confirm('Are you sure you want to log out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Logout" style="display:flex; align-items:center; margin-left:0.4rem">
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted); transition:color 0.2s" onmouseover="this.style.color='var(--accent)'" onmouseout="this.style.color='var(--muted)'"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
-        </a>
-      </div>
-    </li>
-    <li><a href="contact.html" class="btn btn-primary btn-sm">Hire Me</a></li>
-  </ul>
-  <div class="hamburger" id="hamburger" aria-label="Menu" role="button" tabindex="0">
-    <span></span><span></span><span></span>
+  <div class="nav-inner-wrap">
+    <a href="index.html" class="logo">
+      <span class="logo-mark">V</span>
+      <span><span data-config="studio_name">V Royals Studio</span></span>
+    </a>
+    <ul class="nav-links">
+      <li><a href="index.html">Home</a></li>
+      <li><a href="services.html">Services</a></li>
+      <li><a href="youtube.html">YouTube</a></li>
+      <li><a href="projects.html">Store</a></li>
+      <li><a href="about.html">About</a></li>
+      <li class="nav-logged-out"><a href="login.html">Login</a></li>
+      <li class="nav-logged-in"><a href="my-reels.html" style="color:var(--accent);font-weight:600;">Your Items</a></li>
+      <li class="nav-logged-in nav-profile">
+        <div class="nav-profile-pill">
+          <span class="user-avatar-placeholder">U</span>
+          <span class="user-name-placeholder" style="font-size:0.8rem;font-weight:600;">User</span>
+          <a href="/api/logout" class="nav-logout-btn" onclick="event.preventDefault(); if (confirm('Sign out of your account?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Sign out">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </a>
+        </div>
+      </li>
+      <li><a href="contact.html" class="btn btn-primary btn-sm">Hire Me</a></li>
+    </ul>
+    <div class="hamburger" id="hamburger" aria-label="Menu" role="button" tabindex="0">
+      <span></span><span></span><span></span>
+    </div>
   </div>
 </nav>
-<script>
-  (function() {
-    try {
-      const u = sessionStorage.getItem('vroyals_user');
-      if (u) {
-        const user = JSON.parse(u);
-        if (user.logged_in) {
-          const firstName = (user.full_name || 'User').split(' ')[0];
-          document.querySelectorAll('.user-name-placeholder').forEach(el => {
-            el.textContent = firstName;
-          });
-          document.querySelectorAll('.user-avatar-placeholder').forEach(el => {
-            if (user.avatar) {
-              el.innerHTML = `<img src="${user.avatar}" style="width:20px; height:20px; border-radius:50%; display:block">`;
-            }
-          });
-        }
-      }
-    } catch(e) {}
-  })();
-</script>
 
-
-<!-- ── MOBILE DRAWER ── -->
 <div class="mobile-drawer" id="mobile-drawer" aria-hidden="true">
   <a href="index.html">Home</a>
   <a href="services.html">Services</a>
@@ -147,185 +397,494 @@
   <a href="projects.html">Store</a>
   <a href="about.html">About</a>
   <a href="login.html" class="nav-logged-out">Login</a>
-  <a href="my-reels.html" class="nav-logged-in" style="color:var(--accent); font-weight:600">Your Items</a>
-  <a href="/api/logout" class="nav-logged-in" onclick="event.preventDefault(); if (confirm('Are you sure you want to log out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted)">Logout 🚪</a>
-  <a href="contact.html" style="color: var(--accent);">Hire Me →</a>
-  <p class="mobile-drawer-footer">V Royals Studio © 2025</p>
+  <a href="my-reels.html" class="nav-logged-in" style="color:var(--accent);">Your Items</a>
+  <a href="/api/logout" class="nav-logged-in" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted);">Sign Out</a>
+  <a href="contact.html" style="color:var(--accent);">Hire Me →</a>
+  <p class="mobile-drawer-footer">© <span id="drawer-year">2026</span> <span data-config="studio_name">V Royals Studio</span></p>
 </div>
 
 <!-- ── HERO ── -->
 <section class="hero" id="home">
-  <div class="hero-inner reveal">
-    <div class="hero-eyebrow">
-      <span class="dot"></span>
-      <span>Available for new projects</span>
+  <div class="hero-bg-slideshow" aria-hidden="true">
+    <div class="hero-bg-track" id="hero-bg-track">
+      <div class="hero-bg-slide" style="background-image:url('assets/images/hero_bg.png');"></div>
+      <div class="hero-bg-slide" style="background-image:url('assets/images/hero_bg_2.jpg');"></div>
+      <div class="hero-bg-slide" style="background-image:url('assets/images/hero_bg_3.jpg');"></div>
+      <div class="hero-bg-slide" style="background-image:url('assets/images/hero_bg.jpg');"></div>
+      <div class="hero-bg-slide" style="background-image:url('assets/images/hero_bg.png');"></div>
     </div>
-    <h1>
-      Premium Web,<br>
-      <span class="line-accent">Project & Security</span><br>
-      Services 👑
-    </h1>
-    <p class="hero-desc">Building secure, high-performance digital products and scalable systems — through engineering excellence and technical precision.</p>
-    <div class="hero-action-row">
-      <div class="hero-ctas">
-        <a href="contact.html" class="btn btn-primary">Start a Project</a>
-        <a href="services.html" class="btn btn-ghost">Explore Services →</a>
+  </div>
+  <div class="hero-bg-scrim" aria-hidden="true"></div>
+  <div class="container hero-grid">
+    <div class="hero-left reveal">
+      <div class="hero-top-pills">
+        <div class="hero-status-pill">
+          <span class="dot" id="hero-availability-dot"></span>
+          <span data-config="availability_status">Available for new projects</span>
+        </div>
+        <div class="hero-welcome-pill" id="hero-personal-greeting"></div>
       </div>
-      <div class="hero-stats reveal">
+
+      <h1 class="hero-title">
+        Secure Web,<br>
+        <span class="serif-gold">Software</span> &amp; Security<br>
+        Engineering.
+      </h1>
+
+      <p class="hero-desc" data-config="hero_subheadline">
+        Building secure, high-performance digital products and scalable systems — through engineering excellence and technical precision.
+      </p>
+
+      <div class="hero-ctas">
+        <a href="contact.html" class="btn btn-primary">Start a Project →</a>
+        <a href="projects.html" class="btn btn-ghost">Browse Project Store</a>
+        <a href="#estimator" class="btn btn-ghost">Calculate Estimate</a>
+      </div>
+    </div>
+
+    <aside class="hero-telemetry-card reveal">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="badge badge-gold">Studio Live Metrics</span>
+        <span class="mono" style="font-size:0.72rem;color:var(--green);">● VERIFIED DB</span>
+      </div>
+      <div class="hero-stats">
         <div class="stat-item">
-          <span class="stat-num" id="stat-projects" data-target="0">0</span>
-          <span class="stat-label">Projects</span>
+          <span class="stat-num" id="stat-projects" data-target="0">0+</span>
+          <span class="stat-label">Vault Kits</span>
         </div>
         <div class="stat-item">
-          <span class="stat-num" id="stat-clients" data-target="0">0</span>
+          <span class="stat-num" id="stat-clients" data-target="0">0+</span>
           <span class="stat-label">Clients</span>
         </div>
         <div class="stat-item">
-          <span class="stat-num" id="stat-rating" data-target="0.0">0</span>
-          <span class="stat-label">Rating</span>
+          <span class="stat-num" id="stat-rating" data-target="5.0">5.0★</span>
+          <span class="stat-label">Avg Rating</span>
         </div>
         <div class="stat-item">
-          <span class="stat-num" id="stat-years" data-target="0">0</span>
-          <span class="stat-label">Years</span>
+          <span class="stat-num" id="stat-years" data-target="1">1yr</span>
+          <span class="stat-label">Experience</span>
         </div>
       </div>
-    </div>
+      <div style="padding-top:0.75rem;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;color:var(--muted);">
+        <span>24h scoping response SLA</span>
+        <a href="services.html" style="color:var(--accent);font-weight:600;">See Packages →</a>
+      </div>
+    </aside>
   </div>
 </section>
 
 <!-- ── MARQUEE ── -->
 <div class="marquee-wrap">
   <div class="marquee-track">
-    <span>Cybersecurity</span><span>Web Development</span><span>Project Development</span>
-    <span>Website Testing</span><span>Vulnerability Auditing</span><span>Bug Fixing Reports</span>
-    <span>SaaS Platforms</span><span>Secure APIs</span><span>Database Scaling</span>
-    <span>Cybersecurity</span><span>Web Development</span><span>Project Development</span>
-    <span>Website Testing</span><span>Vulnerability Auditing</span><span>Bug Fixing Reports</span>
-    <span>SaaS Platforms</span><span>Secure APIs</span><span>Database Scaling</span>
+    <span>Cybersecurity Audits</span><span>Web Platforms</span><span>Custom Software</span>
+    <span>Penetration Testing</span><span>OWASP Remediation</span><span>Verified Source Kits</span>
+    <span>PostgreSQL Hardening</span><span>Instant Vault Delivery</span><span>Automated Invoicing</span>
+    <span>Cybersecurity Audits</span><span>Web Platforms</span><span>Custom Software</span>
+    <span>Penetration Testing</span><span>OWASP Remediation</span><span>Verified Source Kits</span>
+    <span>PostgreSQL Hardening</span><span>Instant Vault Delivery</span><span>Automated Invoicing</span>
   </div>
 </div>
 
-<!-- ── SERVICES ── -->
-<section id="services">
-  <div class="section-label">What I Do</div>
-  <h2>Core Services</h2>
-  <p class="section-desc">Comprehensive engineering and security solutions to help scale your business.</p>
-  <div class="services-grid" style="margin-top: 3rem;">
-    <!-- CYBERSECURITY -->
-    <div class="v-card reveal">
-      <div class="service-card-img">
-        <img src="assets/images/service_cybersecurity.png" alt="Cybersecurity Services">
-      </div>
-      <h3 style="margin-top: 1.5rem;">Cybersecurity Services</h3>
-      <p style="margin-top: 0.75rem; font-size: 0.95rem;">Website testing, vulnerability testing, and bug fixing with perfect, detailed reports to secure your applications.</p>
-      <a href="services.html#video" class="btn btn-ghost btn-sm" style="margin-top: 1.5rem;">Explore Service &nbsp; →</a>
-    </div>
+<!-- ── ENGINEERING STANDARDS BENTO ── -->
+<section>
+  <div class="container">
+    <div class="section-label reveal">Studio Standards</div>
+    <h2 class="reveal">Engineered for <span class="text-accent">Security</span> &amp; Production Scale.</h2>
+    <p class="section-desc reveal">Every build, security audit, and source code kit follows strict engineering standards from day one.</p>
 
-    <!-- WEB -->
-    <div class="v-card reveal">
-      <div class="service-card-img">
-        <img src="assets/images/service_web.png" alt="Web Development Service">
+    <div class="cap-grid">
+      <div class="v-card cap-span-6 reveal">
+        <div class="cap-header-row">
+          <span class="cap-num">01 / SECURITY</span>
+          <span class="cap-pill">OWASP TOP 10</span>
+        </div>
+        <h3>Security-First Architecture</h3>
+        <p style="margin-top:0.6rem;">Full-stack penetration testing, SQLi/XSS hardening, strict RBAC access controls, and CSRF-verified API endpoints baked directly into every deployment.</p>
+        <ul class="cap-points">
+          <li>Vulnerability Scanning</li>
+          <li>PoC Audit Reports</li>
+          <li>Auth &amp; Session Hardening</li>
+        </ul>
       </div>
-      <h3 style="margin-top: 1.5rem;">Web Development</h3>
-      <p style="margin-top: 0.75rem; font-size: 0.95rem;">Fast, scalable web apps and SaaS platforms. Landing pages, dashboards, e-commerce, full-stack builds.</p>
-      <a href="services.html#web" class="btn btn-ghost btn-sm" style="margin-top: 1.5rem;">Explore Service &nbsp; →</a>
-    </div>
 
-    <!-- PROJECT DEVELOPMENT -->
-    <div class="v-card reveal">
-      <div class="service-card-img">
-        <img src="assets/images/service_project_dev.png" alt="Project Development Service">
+      <div class="v-card cap-span-6 reveal">
+        <div class="cap-header-row">
+          <span class="cap-num">02 / DELIVERY</span>
+          <span class="cap-pill">INSTANT UNLOCK</span>
+        </div>
+        <h3>Automated Client Vault</h3>
+        <p style="margin-top:0.6rem;">Verified checkout unlocks repositories, setup guides, and itemized email invoices automatically inside your authenticated Client Vault.</p>
+        <ul class="cap-points">
+          <li>Razorpay Verified</li>
+          <li>Auto Email Invoices</li>
+          <li>Lifetime Code Updates</li>
+        </ul>
       </div>
-      <h3 style="margin-top: 1.5rem;">Project Development</h3>
-      <p style="margin-top: 0.75rem; font-size: 0.95rem;">End-to-end custom application development, backend system scaling, requirements planning, and complete deployment pipelines.</p>
-      <a href="services.html#design" class="btn btn-ghost btn-sm" style="margin-top: 1.5rem;">Explore Service &nbsp; →</a>
+
+      <div class="v-card cap-span-4 reveal">
+        <div class="cap-header-row">
+          <span class="cap-num">03 / FRONTEND</span>
+          <span class="cap-pill">RESPONSIVE</span>
+        </div>
+        <h4>Multi-Device Precision</h4>
+        <p style="margin-top:0.5rem;font-size:0.9rem;">Adaptive grid architecture calibrated cleanly across mobile phones, tablets, laptops, and ultrawide displays.</p>
+      </div>
+
+      <div class="v-card cap-span-4 reveal">
+        <div class="cap-header-row">
+          <span class="cap-num">04 / BACKEND</span>
+          <span class="cap-pill">POSTGRESQL</span>
+        </div>
+        <h4>Scalable Data Systems</h4>
+        <p style="margin-top:0.5rem;font-size:0.9rem;">Pooled PostgreSQL schemas, strict input validation, server-side order verification, and clean REST APIs.</p>
+      </div>
+
+      <div class="v-card cap-span-4 reveal">
+        <div class="cap-header-row">
+          <span class="cap-num">05 / SUPPORT</span>
+          <span class="cap-pill">24H SLA</span>
+        </div>
+        <h4>Direct Engineering Support</h4>
+        <p style="margin-top:0.5rem;font-size:0.9rem;">Work directly with the engineer scoping, building, and auditing your product — clear reports and fast turnarounds.</p>
+      </div>
     </div>
   </div>
 </section>
 
+<!-- ── CORE SERVICES ── -->
+<section id="services" style="background:var(--surface);border-top:1px solid var(--border);border-bottom:1px solid var(--border);">
+  <div class="container">
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:1rem;">
+      <div>
+        <div class="section-label reveal">What We Do</div>
+        <h2 class="reveal" style="margin-bottom:0.4rem;">Core Services</h2>
+        <p class="section-desc reveal">Focused engineering and offensive security solutions to ship faster and stay protected.</p>
+      </div>
+      <a href="services.html" class="btn btn-ghost btn-sm reveal">Compare All Packages →</a>
+    </div>
 
-
-<!-- ── YOUTUBE ── -->
-<section id="youtube">
-  <div class="yt-section">
-    <div class="reveal">
-      <div class="section-label">Watch & Subscribe</div>
-      <h2>YouTube Hub</h2>
-      <p style="margin-top: 0.75rem; max-width: 440px;">Behind-the-scenes of building V Royals Studio — tutorials, project docs, and creator life. Subscribe and grow with us.</p>
-      <div class="yt-stats">
-        <div style="position: relative;">
-          <span class="live-indicator-dot"></span>
-          <span class="yt-stat-num" id="yt-subs-page">1.19K+</span>
-          <span class="yt-stat-lbl">Subscribers</span>
+    <div class="services-grid">
+      <div class="v-card service-bento-card reveal">
+        <div class="service-card-img">
+          <img src="assets/images/service_cybersecurity.png" alt="Cybersecurity Services" loading="lazy"/>
         </div>
-        <div>
-          <span class="yt-stat-num" id="yt-views">396.1K</span>
-          <span class="yt-stat-label">Total Views</span>
+        <h3 style="margin-top:1.35rem;">Cybersecurity Services</h3>
+        <p>Website testing, vulnerability scanning, penetration testing, and bug fixing with actionable security dossiers.</p>
+        <div style="margin-top:1.35rem;">
+          <a href="services.html#cybersecurity" class="btn btn-ghost btn-sm">Explore Service →</a>
         </div>
       </div>
-      <a href="https://www.youtube.com/channel/UCPUS-XlXHCF4PntvyV-WVKg" target="_blank" class="btn btn-primary">Visit Channel</a>
+
+      <div class="v-card service-bento-card reveal">
+        <div class="service-card-img">
+          <img src="assets/images/service_web.png" alt="Web Development" loading="lazy"/>
+        </div>
+        <h3 style="margin-top:1.35rem;">Web Development</h3>
+        <p>Fast, responsive web applications and SaaS platforms. Custom dashboards, billing flows, and secure full-stack APIs.</p>
+        <div style="margin-top:1.35rem;">
+          <a href="services.html#web" class="btn btn-ghost btn-sm">Explore Service →</a>
+        </div>
+      </div>
+
+      <div class="v-card service-bento-card reveal">
+        <div class="service-card-img">
+          <img src="assets/images/service_project_dev.png" alt="Project Development" loading="lazy"/>
+        </div>
+        <h3 style="margin-top:1.35rem;">Project Development</h3>
+        <p>End-to-end custom software builds, database scaling, requirements architecture, and automated production deployment.</p>
+        <div style="margin-top:1.35rem;">
+          <a href="services.html#project" class="btn btn-ghost btn-sm">Explore Service →</a>
+        </div>
+      </div>
     </div>
-    <div class="yt-embed reveal" style="--delay: 120ms">
-      <iframe src="https://www.youtube.com/embed/videoseries?list=UUPUS-XlXHCF4PntvyV-WVKg"
-        title="V Royals YouTube" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>
+  </div>
+</section>
+
+<!-- ── LIVE SCOPE & QUOTE ESTIMATOR ── -->
+<section id="estimator">
+  <div class="container">
+    <div class="section-label reveal">Interactive Configurator</div>
+    <h2 class="reveal">Live Project <span class="text-accent">Estimator.</span></h2>
+    <p class="section-desc reveal" style="margin-bottom:2.25rem;">Select a service tier and optional timeline add-ons using live studio pricing before booking.</p>
+
+    <div class="estimator-panel reveal">
+      <div>
+        <div class="segmented-control" id="est-cat-pills">
+          <button type="button" class="seg-btn active" data-cat="cybersecurity">Cybersecurity</button>
+          <button type="button" class="seg-btn" data-cat="web">Web Dev</button>
+          <button type="button" class="seg-btn" data-cat="project">Project Dev</button>
+        </div>
+
+        <div class="est-option-list" id="est-pkg-list">
+          <div class="skeleton-card" style="min-height:90px;border-radius:12px;"></div>
+          <div class="skeleton-card" style="min-height:90px;border-radius:12px;"></div>
+        </div>
+
+        <div style="margin-top:1.5rem;display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;">
+          <label style="display:inline-flex;align-items:center;gap:0.55rem;cursor:pointer;background:var(--surface2);border:1px solid var(--border);padding:0.6rem 1rem;border-radius:999px;font-size:0.85rem;">
+            <input type="checkbox" id="est-priority" style="accent-color:var(--accent);width:16px;height:16px;"/>
+            <span>Priority Express Delivery (+20%)</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:0.55rem;cursor:pointer;background:var(--surface2);border:1px solid var(--border);padding:0.6rem 1rem;border-radius:999px;font-size:0.85rem;">
+            <input type="checkbox" id="est-retainer" style="accent-color:var(--accent);width:16px;height:16px;"/>
+            <span>30-Day Post-Launch Support (+10%)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="est-summary-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="badge badge-gold">Estimated Quote</span>
+          <span class="mono" style="font-size:0.75rem;color:var(--muted);" id="est-delivery">Standard SLA</span>
+        </div>
+        <div>
+          <div style="font-size:0.82rem;color:var(--muted);" id="est-selected-name">Select a package</div>
+          <div class="est-total-val" id="est-total-display">₹0</div>
+          <div style="font-size:0.75rem;color:var(--muted);margin-top:0.25rem;" id="est-tax-note">Includes applicable studio tax calculation</div>
+        </div>
+        <div class="divider"></div>
+        <div style="font-size:0.84rem;color:var(--muted);display:flex;flex-direction:column;gap:0.4rem;" id="est-breakdown">
+          <div style="display:flex;justify-content:space-between;"><span>Package Base</span><span class="mono" id="est-base-val">₹0</span></div>
+          <div style="display:flex;justify-content:space-between;"><span>Add-ons</span><span class="mono" id="est-addon-val">₹0</span></div>
+          <div style="display:flex;justify-content:space-between;"><span>Tax (<span id="est-tax-pct">12</span>%)</span><span class="mono" id="est-tax-val">₹0</span></div>
+        </div>
+        <a id="est-book-btn" href="contact.html" class="btn btn-primary" style="width:100%;margin-top:0.5rem;">Book This Configuration →</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ── YOUTUBE HUB ── -->
+<section id="youtube" style="border-top:1px solid var(--border);">
+  <div class="container">
+    <div class="yt-section">
+      <div class="reveal">
+        <div class="section-label">Watch &amp; Learn</div>
+        <h2>YouTube Hub</h2>
+        <p style="margin-top:0.75rem;max-width:450px;">Behind-the-scenes engineering walkthroughs, cybersecurity forensics, and build logs on Veerapandi Tech.</p>
+        <div class="yt-stats">
+          <div>
+            <div style="display:flex;align-items:center;gap:0.45rem;margin-bottom:0.2rem;">
+              <span class="live-indicator-dot"></span>
+              <span class="yt-stat-label">Live Subscribers</span>
+            </div>
+            <span class="yt-stat-num" id="yt-subs">0</span>
+          </div>
+          <div>
+            <div class="yt-stat-label" style="margin-bottom:0.2rem;">Total Views</div>
+            <span class="yt-stat-num" id="yt-views">0</span>
+          </div>
+          <div>
+            <div class="yt-stat-label" style="margin-bottom:0.2rem;">Videos</div>
+            <span class="yt-stat-num" id="yt-videos-count">0</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:0.85rem;flex-wrap:wrap;">
+          <a href="https://www.youtube.com/channel/UCPUS-XlXHCF4PntvyV-WVKg" target="_blank" rel="noopener noreferrer" data-config-href="youtube_url" class="btn btn-primary">Visit Channel →</a>
+          <a href="youtube.html" class="btn btn-ghost">Browse Videos</a>
+        </div>
+      </div>
+      <div class="yt-embed reveal" id="yt-showcase-embed">
+        <div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--muted);font-family:var(--font-mono);font-size:0.8rem;">Loading latest YouTube upload...</div>
+      </div>
     </div>
   </div>
 </section>
 
 <!-- ── STORE PREVIEW ── -->
-<section id="store" style="background: var(--surface);">
-  <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 3rem; flex-wrap: wrap; gap: 1rem;">
-    <div>
-      <div class="section-label">Passive Income</div>
-      <h2 style="margin-bottom: 0;">Project Store</h2>
+<section id="store" style="background:var(--surface);border-top:1px solid var(--border);">
+  <div class="container">
+    <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:2.5rem;flex-wrap:wrap;gap:1rem;">
+      <div>
+        <div class="section-label reveal">Digital Products</div>
+        <h2 class="reveal" style="margin-bottom:0;">Project Vault Store</h2>
+      </div>
+      <a href="projects.html" class="btn btn-ghost btn-sm reveal">Browse Full Store →</a>
     </div>
-    <a href="projects.html" class="btn btn-ghost btn-sm">Browse Store →</a>
-  </div>
-  <div class="store-grid" id="index-store-grid">
-    <!-- Dynamic products will be injected here by shared.js -->
-    <div class="v-card skeleton-card" style="height:200px"></div>
-    <div class="v-card skeleton-card" style="height:200px"></div>
-    <div class="v-card skeleton-card" style="height:200px"></div>
+    <div class="store-grid" id="index-store-grid">
+      <div class="v-card skeleton-card"></div>
+      <div class="v-card skeleton-card"></div>
+      <div class="v-card skeleton-card"></div>
+    </div>
   </div>
 </section>
 
 <!-- ── FOOTER ── -->
 <footer class="site-footer">
-  <div class="footer-top">
-    <div class="footer-brand">
-      <a href="index.html" class="logo">V<em> Royals</em> Studio</a>
-      <p>Premium digital services — web development, project development, and cybersecurity — built for secure and scalable systems.</p>
+  <div class="footer-inner">
+    <div class="footer-top">
+      <div class="footer-brand">
+        <a href="index.html" class="logo"><span class="logo-mark">V</span><span data-config="studio_name">V Royals Studio</span></a>
+        <p data-config="studio_tagline">Engineering Excellence &amp; Cyber Precision — web development, custom systems, and security audits.</p>
+      </div>
+      <div class="footer-links">
+        <h5>Explore</h5>
+        <ul>
+          <li><a href="services.html">Services</a></li>
+          <li><a href="projects.html">Digital Store</a></li>
+          <li><a href="youtube.html">YouTube Hub</a></li>
+          <li><a href="about.html">About</a></li>
+        </ul>
+      </div>
+      <div class="footer-links">
+        <h5>Services</h5>
+        <ul>
+          <li><a href="services.html#cybersecurity">Cybersecurity Audits</a></li>
+          <li><a href="services.html#web">Web Development</a></li>
+          <li><a href="services.html#project">Project Engineering</a></li>
+          <li><a href="contact.html">Request Quote</a></li>
+        </ul>
+      </div>
+      <div class="footer-links">
+        <h5>Account &amp; Legal</h5>
+        <ul>
+          <li><a href="login.html">Client Login</a></li>
+          <li><a href="my-reels.html">Client Vault</a></li>
+          <li><a href="privacy-policy.html">Privacy Policy</a></li>
+          <li><a href="terms.html">Terms of Service</a></li>
+        </ul>
+      </div>
     </div>
-    <div class="footer-links">
-      <h5>Pages</h5>
-      <ul>
-        <li><a href="services.html">Services</a></li>
-        <li><a href="youtube.html">YouTube</a></li>
-        <li><a href="projects.html">Store</a></li>
-        <li><a href="about.html">About</a></li>
-        <li><a href="contact.html">Contact</a></li>
-      </ul>
-    </div>
-    <div class="footer-links">
-      <h5>Services</h5>
-      <ul>
-        <li><a href="services.html">Cybersecurity Services</a></li>
-        <li><a href="services.html">Web Development</a></li>
-        <li><a href="services.html">Project Development</a></li>
-      </ul>
-    </div>
-  </div>
-  <div class="footer-bottom">
-    <p>© <span id="footer-year">2025</span> V Royals Studio. All rights reserved.</p>
-    <div class="social-row">
-      <a href="#" class="social-btn" aria-label="YouTube">▶</a>
-      <a href="#" class="social-btn" aria-label="Instagram">📸</a>
-      <a href="#" class="social-btn" aria-label="Twitter">𝕏</a>
-      <a href="#" class="social-btn" aria-label="GitHub">⌥</a>
+    <div class="footer-bottom">
+      <p>© <span id="footer-year">2026</span> <span data-config="footer_copyright">V Royals Studio. All rights reserved.</span></p>
+      <div class="social-row">
+        <a href="https://www.youtube.com/channel/UCPUS-XlXHCF4PntvyV-WVKg" target="_blank" rel="noopener noreferrer" class="social-btn" aria-label="YouTube">▶</a>
+        <a href="https://www.instagram.com/veerapandi_cybersecurity/" target="_blank" rel="noopener noreferrer" class="social-btn" aria-label="Instagram">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>
+        </a>
+        <a href="https://github.com/veera-crt" target="_blank" rel="noopener noreferrer" class="social-btn" aria-label="GitHub">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>
+        </a>
+      </div>
     </div>
   </div>
 </footer>
 
 <script src="js/shared.js"></script>
+<script>
+  (function() {
+    let allPricing = [];
+    let selectedCategory = 'cybersecurity';
+    let selectedPkg = null;
+
+    async function initEstimator() {
+      try {
+        const resp = await fetch('/api/pricing');
+        if (resp.ok) {
+          allPricing = await resp.json();
+          renderCategoryPackages();
+        }
+      } catch(e) {}
+    }
+
+    function renderCategoryPackages() {
+      const list = document.getElementById('est-pkg-list');
+      if (!list) return;
+      const items = allPricing.filter(p => (p.category || '').toLowerCase() === selectedCategory);
+      if (!items.length) {
+        list.innerHTML = '<div style="grid-column:1/-1;color:var(--muted);font-size:0.9rem;">No packages configured in this category yet.</div>';
+        selectedPkg = null;
+        updateEstimate();
+        return;
+      }
+      if (!selectedPkg || (selectedPkg.category || '').toLowerCase() !== selectedCategory) {
+        selectedPkg = items[0];
+      }
+      list.innerHTML = '';
+      items.forEach(p => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `est-pkg-btn ${selectedPkg && selectedPkg.id === p.id ? 'selected' : ''}`;
+        const cur = (window.VRoyals && window.VRoyals.getConfigs().currency_symbol) || '₹';
+        btn.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+            <strong style="font-size:0.92rem;">${window.VRoyals.escapeHtml(p.service)}</strong>
+            <span class="mono text-accent" style="font-size:0.86rem;font-weight:700;">${cur}${Number(p.discounted_price).toFixed(0)}</span>
+          </div>
+          <span style="font-size:0.78rem;color:var(--muted);">${window.VRoyals.escapeHtml(p.delivery_time || 'Standard Delivery')}</span>
+        `;
+        btn.addEventListener('click', () => {
+          selectedPkg = p;
+          renderCategoryPackages();
+        });
+        list.appendChild(btn);
+      });
+      updateEstimate();
+    }
+
+    function updateEstimate() {
+      const cfg = (window.VRoyals && window.VRoyals.getConfigs()) || {};
+      const cur = cfg.currency_symbol || '₹';
+      const taxPct = Number(cfg.tax_rate_percent ?? 12);
+      document.getElementById('est-tax-pct').textContent = String(taxPct);
+
+      if (!selectedPkg) {
+        document.getElementById('est-selected-name').textContent = 'Custom Scope';
+        document.getElementById('est-total-display').textContent = `${cur}0`;
+        return;
+      }
+
+      const base = Number(selectedPkg.discounted_price || 0);
+      const priority = document.getElementById('est-priority').checked;
+      const retainer = document.getElementById('est-retainer').checked;
+      const addons = (priority ? base * 0.2 : 0) + (retainer ? base * 0.1 : 0);
+      const subtotal = base + addons;
+      const tax = subtotal * (taxPct / 100);
+      const total = subtotal + tax;
+
+      document.getElementById('est-selected-name').textContent = selectedPkg.service;
+      document.getElementById('est-delivery').textContent = priority ? 'Priority 24-48h Rush' : (selectedPkg.delivery_time || 'Standard SLA');
+      document.getElementById('est-base-val').textContent = `${cur}${base.toFixed(0)}`;
+      document.getElementById('est-addon-val').textContent = `${cur}${addons.toFixed(0)}`;
+      document.getElementById('est-tax-val').textContent = `${cur}${tax.toFixed(0)}`;
+      document.getElementById('est-total-display').textContent = `${cur}${Math.round(total).toLocaleString()}`;
+
+      const serviceMap = { cybersecurity: 'Cybersecurity Services', web: 'Web Development', project: 'Project Development' };
+      const svcLabel = serviceMap[selectedCategory] || 'Other';
+      const budgetGuess = total < 500 ? 'Under ₹500' : total <= 2000 ? '₹500–₹2,000' : total <= 10000 ? '₹2,000–₹10,000' : '₹10,000+';
+      const notes = `Estimator Scope: ${selectedPkg.service} (Est. ${cur}${Math.round(total)})${priority ? ' + Express Delivery' : ''}${retainer ? ' + 30-Day Support' : ''}`;
+      document.getElementById('est-book-btn').href = `contact.html?service=${encodeURIComponent(svcLabel)}&budget=${encodeURIComponent(budgetGuess)}&note=${encodeURIComponent(notes)}`;
+    }
+
+    document.querySelectorAll('#est-cat-pills .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#est-cat-pills .seg-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        selectedCategory = btn.dataset.cat;
+        renderCategoryPackages();
+      });
+    });
+    document.getElementById('est-priority')?.addEventListener('change', updateEstimate);
+    document.getElementById('est-retainer')?.addEventListener('change', updateEstimate);
+
+    // Hero Background Right-to-Left Circular Slideshow (every 2 seconds)
+    function initHeroSlideshow() {
+      const track = document.getElementById('hero-bg-track');
+      if (!track) return;
+      const totalSlides = 4; // 4 real slides + 1 clone at index 4
+      let idx = 0;
+
+      setInterval(() => {
+        if (document.hidden) return;
+        idx++;
+        track.style.transition = 'transform 0.75s cubic-bezier(0.22, 1, 0.36, 1)';
+        track.style.transform = `translateX(-${idx * 20}%)`;
+
+        if (idx === totalSlides) {
+          setTimeout(() => {
+            track.style.transition = 'none';
+            idx = 0;
+            track.style.transform = 'translateX(0%)';
+          }, 760);
+        }
+      }, 2000);
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initEstimator();
+      initHeroSlideshow();
+    });
+  })();
+</script>
 </body>
 </html>

@@ -1,31 +1,107 @@
-import os
-import time
-import random
-import smtplib
-import hmac
+import csv
 import hashlib
-import traceback
-from email.message import EmailMessage
+import hmac
+import io
+import os
+import random
+import secrets
+import time
+import urllib.parse
+from datetime import datetime, timedelta
 from functools import wraps
-# pyrefly: ignore [missing-import]
-from flask import Flask, render_template, send_from_directory, jsonify, request, redirect, url_for, session, abort
-from backend.database import get_db_connection, execute_query
-from backend.youtube_api import YouTubeStats
-# pyrefly: ignore [missing-import]
-from dotenv import load_dotenv
-# pyrefly: ignore [missing-import]
-from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
-# pyrefly: ignore [missing-import]
-from werkzeug.security import generate_password_hash, check_password_hash
-import requests
+
 import razorpay
+import requests
+from dotenv import load_dotenv
+from flask import (
+    Flask,
+    Response,
+    abort,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    send_from_directory,
+    url_for,
+)
+from flask_login import (
+    LoginManager,
+    UserMixin,
+    current_user,
+    login_required,
+    login_user,
+    logout_user,
+)
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from backend.clientcount import StudioStats
+from backend.database import (
+    db_cursor,
+    ensure_database_schema,
+    execute_query,
+    execute_returning,
+    get_db_connection,
+)
+from backend.mailer import (
+    send_access_granted_email,
+    send_contact_alert_email,
+    send_contact_confirmation_email,
+    send_inquiry_reply_email,
+    send_invoice_email,
+    send_otp_email,
+    send_password_reset_email,
+    send_test_email,
+)
+from backend.security import (
+    clean_drive_url,
+    clean_text,
+    contains_links,
+    decrypt_id,
+    encrypt_id,
+    get_client_ip,
+    get_csrf_token,
+    get_owner_admin_emails,
+    is_safe_for_headers,
+    is_safe_url,
+    is_same_origin_request,
+    is_valid_email,
+    log_audit,
+    sanitize_csv_cell,
+    validate_category,
+    validate_inquiry_status,
+    validate_order_status,
+    validate_password,
+    validate_price,
+    validate_role,
+    verify_csrf_token,
+)
+from backend.youtube_api import YouTubeStats
 
 load_dotenv()
 
-# Initialize Razorpay Client
-RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "")
-RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "")
+# ── APP INITIALIZATION ──
+app = Flask(__name__, static_folder="frontend", template_folder="frontend")
 
+_secret = os.getenv("SECRET_KEY")
+if not _secret:
+    # Deterministic dev fallback derived from DATABASE_URL or static dev key so local sessions persist
+    _seed = os.getenv("DATABASE_URL") or "vroyals_dev_only_secret_change_in_prod"
+    _secret = hashlib.sha256(_seed.encode()).hexdigest()
+    print("⚠️  WARNING: SECRET_KEY env var not set; using derived fallback key.")
+app.secret_key = _secret
+
+# Session & Cookie Security
+is_prod = os.getenv("VERCEL") == "1" or (os.getenv("FLASK_ENV") == "production")
+app.config["SESSION_COOKIE_SECURE"] = is_prod
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+
+# Razorpay Client
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
 razorpay_client = None
 if RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET:
     try:
@@ -33,1811 +109,2722 @@ if RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET:
     except Exception as e:
         print(f"Error initializing Razorpay client: {e}")
 
-# Run database migrations for new columns (consolidated to minimize connection overhead on cold starts)
+# Run fast idempotent schema check on cold start (skip outer Flask reloader watcher process)
+_is_debug_mode = os.getenv("FLASK_DEBUG", "false").lower() == "true"
+_is_reloader_watcher = _is_debug_mode and os.environ.get("WERKZEUG_RUN_MAIN") != "true"
+_schema_initialized = False
+if os.getenv("DATABASE_URL") and not _is_reloader_watcher:
+    _schema_initialized = ensure_database_schema(seed_defaults=False)
 
-try:
-    migration_query = """
-    ALTER TABLE store_products 
-      ADD COLUMN IF NOT EXISTS source_code_link TEXT,
-      ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT TRUE,
-      ADD COLUMN IF NOT EXISTS guide_link TEXT;
-    ALTER TABLE user_reels 
-      ADD COLUMN IF NOT EXISTS guide_link TEXT;
-    """
-    execute_query(migration_query)
-except Exception as e:
-    print(f"Database Migration Error: {e}")
 
+# ── SIMPLE IN-MEMORY CACHE ──
 class SimpleCache:
     def __init__(self):
         self._cache = {}
-    
+
     def get(self, key, timeout=60):
-        if key in self._cache:
-            val, timestamp = self._cache[key]
-            if time.time() - timestamp < timeout:
+        item = self._cache.get(key)
+        if item:
+            val, ts = item
+            if time.time() - ts < timeout:
                 return val
         return None
-        
+
     def set(self, key, val):
         self._cache[key] = (val, time.time())
-        
+
     def delete(self, key):
         self._cache.pop(key, None)
-        
+
     def clear(self):
         self._cache.clear()
 
+
 db_cache = SimpleCache()
 
-# ── RATE LIMITING DECORATOR (DevSecOps - Brute Force Protection) ──
+
+def get_site_configs(public_only=True):
+    """Fetch site configuration key-value map from database with caching."""
+    cache_key = "site_configs_public" if public_only else "site_configs_all"
+    cached = db_cache.get(cache_key, timeout=60)
+    if cached is not None:
+        return cached
+
+    if public_only:
+        rows = execute_query(
+            "SELECT key, value, value_type FROM site_configs WHERE is_public = TRUE",
+            fetch=True,
+        )
+    else:
+        rows = execute_query(
+            "SELECT key, value, value_type, category, label, description, is_public, updated_at FROM site_configs ORDER BY category, key",
+            fetch=True,
+        )
+
+    if rows is None:
+        return {} if public_only else []
+
+    if not public_only:
+        db_cache.set(cache_key, rows)
+        return rows
+
+    cfg = {}
+    for row in rows:
+        k = row["key"]
+        v = row["value"]
+        vt = row.get("value_type", "string")
+        if vt == "boolean":
+            cfg[k] = str(v).lower() in ("true", "1", "yes", "on")
+        elif vt == "number":
+            try:
+                num = float(v)
+                cfg[k] = int(num) if num.is_integer() else num
+            except (TypeError, ValueError):
+                cfg[k] = 0
+        else:
+            cfg[k] = v or ""
+    db_cache.set(cache_key, cfg)
+    return cfg
+
+
+def get_config_value(key, default=""):
+    rows = execute_query("SELECT value FROM site_configs WHERE key = %s", (key,), fetch_one=True)
+    if rows and rows.get("value") is not None:
+        return rows["value"]
+    return default
+
+
+# ── RATE LIMITING ──
 def rate_limit(limit=10, period=60):
     def decorator(f):
         @wraps(f)
-        def decorated_function(*args, **kwargs):
-            if app.debug:
+        def decorated(*args, **kwargs):
+            if app.config.get("TESTING"):
                 return f(*args, **kwargs)
-            
-            # Extract client IP safely behind reverse proxies
-            ip = request.headers.get('X-Forwarded-For', request.remote_addr)
-            if ip and ',' in ip:
-                ip = ip.split(',')[0].strip()
-                
-            key = f"rate_limit:{f.__name__}:{ip}"
-            requests_info = db_cache.get(key, timeout=period)
-            
+            ip = get_client_ip() or "unknown"
+            key = f"rl:{f.__name__}:{ip}"
+            hits = db_cache.get(key, timeout=period) or []
             now = time.time()
-            if requests_info is None:
-                requests_info = []
-                
-            # Filter expired timestamps
-            requests_info = [t for t in requests_info if now - t < period]
-            
-            if len(requests_info) >= limit:
-                abort(429, description="Too many requests. Please try again later.")
-                
-            requests_info.append(now)
-            db_cache.set(key, requests_info)
+            hits = [t for t in hits if now - t < period]
+            if len(hits) >= limit:
+                return jsonify({"error": "Too many requests. Please wait a moment and try again."}), 429
+            hits.append(now)
+            db_cache.set(key, hits)
             return f(*args, **kwargs)
-        return decorated_function
+
+        return decorated
+
     return decorator
 
-app = Flask(__name__, 
-            static_folder='frontend', 
-            template_folder='frontend')
-app.secret_key = os.getenv('SECRET_KEY', 'vroyals_secret_123')
 
-# ── SESSION AND COOKIE SECURITY (DevSecOps Hardening) ──
-app.config['SESSION_COOKIE_SECURE'] = not app.debug
-app.config['SESSION_COOKIE_HTTPONLY'] = True
-app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+# ── SECURITY HEADERS & CSRF ──
+@app.context_processor
+def inject_globals():
+    return {
+        "csrf_token": get_csrf_token,
+    }
+
+
+@app.before_request
+def csrf_and_origin_guard():
+    # Ensure session has a CSRF token ready for all visitors
+    if request.method == "GET" and not request.path.startswith(("/css/", "/js/", "/assets/")):
+        get_csrf_token()
+
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.path.startswith("/api/"):
+        if not is_same_origin_request():
+            return jsonify({"error": "Cross-origin request blocked."}), 403
+        # Skip CSRF enforcement only if explicitly disabled in unit test fixture
+        if app.config.get("WTF_CSRF_ENABLED", True):
+            if not verify_csrf_token():
+                return jsonify({"error": "Invalid or missing security token. Please refresh the page."}), 403
+
 
 @app.after_request
 def set_security_headers(response):
-    response.headers['X-Frame-Options'] = 'DENY'
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-    
-    # Prevent caching of dynamic/sensitive data (DevSecOps)
-    if request.path.startswith('/api/') or request.path.endswith('.html') or request.path == '/':
-        response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
-        
-    # Strict Content Security Policy (CSP) (DevSecOps)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+
+    if request.path.startswith("/api/") or request.path.endswith(".html") or request.path in ("/", "/admin", "/manager", "/my-reels"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+
     csp_directives = [
         "default-src 'self'",
+        "base-uri 'self'",
+        "object-src 'none'",
+        "form-action 'self' https://accounts.google.com",
         "script-src 'self' 'unsafe-inline' https://www.youtube.com https://s.ytimg.com https://www.gstatic.com https://checkout.razorpay.com",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com",
-        "img-src 'self' data: https://lh3.googleusercontent.com https://yt3.googleusercontent.com https://yt3.ggpht.com https://i.ytimg.com https://images.unsplash.com https://www.gstatic.com https://*.razorpay.com",
+        "img-src 'self' data: blob: https:",
         "frame-src 'self' https://www.youtube.com https://accounts.google.com https://api.razorpay.com",
-        "connect-src 'self' https://www.googleapis.com https://api.razorpay.com"
+        "connect-src 'self' https://www.googleapis.com https://api.razorpay.com",
     ]
-    response.headers['Content-Security-Policy'] = "; ".join(csp_directives)
-    
-    if not app.debug:
-        response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+    response.headers["Content-Security-Policy"] = "; ".join(csp_directives)
+
+    if is_prod:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
-# ── GLOBAL EXCEPTION HANDLER (DevSecOps - Safe Error Handling) ──
+
 @app.errorhandler(Exception)
 def handle_exception(e):
     app.logger.error(f"Unhandled Exception: {e}", exc_info=True)
-    
-    from werkzeug.exceptions import HTTPException
     code = 500
     description = "An unexpected server error occurred."
-    
     if isinstance(e, HTTPException):
         code = e.code
         description = e.description
-        
-    if request.path.startswith('/api/'):
+    if request.path.startswith("/api/"):
         return jsonify({"error": description}), code
-        
-    return render_template('index.html'), code
+    if code == 403:
+        return redirect(url_for("login_page", error="Insufficient permissions for that area."))
+    return render_template("index.html"), code
 
-# ── AUTHENTICATION SETUP ──
+
+# ── AUTHENTICATION & RBAC ──
 login_manager = LoginManager()
 login_manager.init_app(app)
-login_manager.login_view = 'login_page'
+login_manager.login_view = "login_page"
+
+
+@login_manager.unauthorized_handler
+def unauthorized():
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Authentication required."}), 401
+    return redirect(url_for("login_page", redirect=request.path))
+
 
 class User(UserMixin):
-    def __init__(self, id, email, full_name, avatar_url, is_admin=False):
+    def __init__(self, id, email, full_name, avatar_url, role="user", is_active=True):
         self.id = id
         self.email = email
         self.full_name = full_name
         self.avatar_url = avatar_url
-        self.is_admin = is_admin
+        self.role = role if role in ("user", "manager", "admin") else "user"
+        self.is_admin = self.role == "admin"
+        self.is_manager = self.role in ("manager", "admin")
+        self._is_active = bool(is_active)
+
+    @property
+    def is_active(self):
+        return self._is_active
+
+
+def _user_from_row(u):
+    role = u.get("role")
+    if role not in ("user", "manager", "admin"):
+        role = "admin" if u.get("is_admin") else "user"
+    elif u.get("is_admin") and role == "user":
+        role = "admin"
+    return User(
+        id=u["id"],
+        email=u["email"],
+        full_name=u.get("full_name") or "User",
+        avatar_url=u.get("avatar_url"),
+        role=role,
+        is_active=u.get("is_active", True),
+    )
+
 
 @login_manager.user_loader
 def load_user(user_id):
-    row = execute_query("SELECT * FROM users WHERE id = %s", (user_id,), fetch=True)
-    if row and len(row) > 0:
-        u = row[0]
-        return User(u['id'], u['email'], u['full_name'], u['avatar_url'], u['is_admin'])
+    row = execute_query("SELECT * FROM users WHERE id = %s", (user_id,), fetch_one=True)
+    if row and row.get("is_active", True):
+        return _user_from_row(row)
     return None
+
 
 def admin_required(f):
     @wraps(f)
-    def decorated_function(*args, **kwargs):
-        if not current_user.is_authenticated or not getattr(current_user, 'is_admin', False):
+    def decorated(*args, **kwargs):
+        if not current_user.is_authenticated or getattr(current_user, "role", "user") != "admin":
+            if request.path.startswith("/api/"):
+                return jsonify({"error": "Admin access required."}), 403
             abort(403)
         return f(*args, **kwargs)
-    return decorated_function
+
+    return decorated
+
+
+def manager_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not current_user.is_authenticated or getattr(current_user, "role", "user") not in ("manager", "admin"):
+            if request.path.startswith("/api/"):
+                return jsonify({"error": "Manager or Admin access required."}), 403
+            abort(403)
+        return f(*args, **kwargs)
+
+    return decorated
+
 
 # ── STATIC FILE SERVING ──
-@app.route('/css/<path:path>')
+@app.route("/css/<path:path>")
 def send_css(path):
-    return send_from_directory('frontend/css', path)
+    return send_from_directory("frontend/css", path)
 
-@app.route('/js/<path:path>')
+
+@app.route("/js/<path:path>")
 def send_js(path):
-    return send_from_directory('frontend/js', path)
+    return send_from_directory("frontend/js", path)
 
-@app.route('/assets/<path:path>')
+
+@app.route("/assets/<path:path>")
 def send_assets(path):
-    return send_from_directory('frontend/assets', path)
+    return send_from_directory("frontend/assets", path)
+
 
 # ── PAGE ROUTES ──
-@app.route('/')
+@app.route("/")
 def index():
-    return render_template('index.html')
+    return render_template("index.html")
 
-@app.route('/login')
+
+@app.route("/login")
 def login_page():
     if current_user.is_authenticated:
-        return redirect(url_for('index'))
-    return render_template('login.html')
+        return redirect(url_for("index"))
+    return render_template("login.html")
 
-@app.route('/signup')
+
+@app.route("/signup")
 def signup_page():
     if current_user.is_authenticated:
-        return redirect(url_for('index'))
-    return render_template('signup.html')
+        return redirect(url_for("index"))
+    return render_template("signup.html")
 
-@app.route('/my-reels')
+
+@app.route("/forgot-password")
+def forgot_password_page():
+    return render_template("forgot-password.html")
+
+
+@app.route("/my-reels")
 @login_required
 def my_reels():
-    return render_template('my-reels.html')
-
-@app.route('/privacy-policy')
-def privacy_policy():
-    return render_template('privacy-policy.html')
-
-@app.route('/terms')
-def terms():
-    return render_template('terms.html')
-
-@app.route('/<path:page>')
-def serve_any_page(page):
-    # DevSecOps Hardening: Prevent directory traversal / path exploitation
-    if '..' in page or page.startswith('/') or page.startswith('.'):
-        abort(400)
-    # If it ends with .html, serve as is
-    if page.endswith('.html'):
-        return render_template(page)
-    # If it's a known static folder, let other routes handle it
-    if page.startswith(('css/', 'js/', 'assets/', 'api/')):
-        return None 
-    # Try serving as .html
-    try:
-        return render_template(f'{page}.html')
-    except:
-        return render_template('index.html') # Fallback to home
+    return render_template("my-reels.html")
 
 
-# ── INPUT VALIDATION HELPERS (DevSecOps) ──
-import re
-import html
-from itsdangerous import URLSafeSerializer
-
-def get_id_serializer():
-    return URLSafeSerializer(app.secret_key or 'default_id_serialization_key_12893')
-
-def encrypt_id(integer_id):
-    try:
-        return get_id_serializer().dumps(int(integer_id))
-    except Exception:
-        return None
-
-def decrypt_id(encrypted_id_str):
-    if not encrypted_id_str:
-        return None
-    try:
-        return int(get_id_serializer().loads(str(encrypted_id_str).strip()))
-    except Exception:
-        return None
-
-def is_safe_for_headers(val):
-
-    if not val or not isinstance(val, str):
-        return False
-    # No carriage returns or newlines allowed in headers (prevent header injection)
-    return '\r' not in val and '\n' not in val
-
-def is_valid_email(email_str):
-
-    if not email_str or not isinstance(email_str, str):
-        return False
-    email_str = email_str.strip().lower()
-    pattern = r'^[\w\.-]+@[\w\.-]+\.\w+$'
-    return bool(re.match(pattern, email_str))
-
-def sanitize_string(val, max_len=1000):
-    if val is None:
-        return None
-    val_str = str(val).strip()
-    if len(val_str) > max_len:
-        val_str = val_str[:max_len]
-    return html.escape(val_str)
-
-def validate_category(cat):
-    if not cat or not isinstance(cat, str):
-        return None
-    cat_lower = cat.strip().lower()
-    if cat_lower in ['web', 'cybersecurity', 'project']:
-        return cat_lower
-    return None
-
-def validate_price(price_val):
-    try:
-        p = float(price_val)
-        if p >= 0:
-            return round(p, 2)
-    except (ValueError, TypeError):
-        pass
-    return None
-
-def contains_links(text):
-    if not text or not isinstance(text, str):
-        return False
-    # Check for protocol or www prefix
-    if re.search(r'https?://|www\.', text, re.IGNORECASE):
-        return True
-    # Check for domain-like patterns with common TLDs (e.g. site.com, site.net)
-    common_tlds = r'\.(com|net|org|co|info|io|xyz|biz|in|edu|gov)\b'
-    if re.search(common_tlds, text, re.IGNORECASE):
-        return True
-    return False
-
-# ── API ROUTES ──
-@app.route('/api/signup', methods=['POST'])
-@rate_limit(limit=5, period=60)
-def api_signup():
-    full_name = request.form.get('full_name')
-    email = request.form.get('email')
-    password = request.form.get('password')
-    
-    if not full_name or not email or not password:
-        return redirect(url_for('signup_page', error='All fields are required.'))
-        
-    full_name = str(full_name).strip()
-    email = str(email).strip().lower()
-    password = str(password)
-    
-    if len(full_name) < 2 or len(full_name) > 100:
-        return redirect(url_for('signup_page', error='Full name must be between 2 and 100 characters.'))
-        
-    if not is_valid_email(email) or len(email) > 255:
-        return redirect(url_for('signup_page', error='Invalid email address.'))
-        
-    if len(password) < 6 or len(password) > 128:
-        return redirect(url_for('signup_page', error='Password must be between 6 and 128 characters.'))
-        
-    # Check if user exists
-    existing = execute_query("SELECT * FROM users WHERE email = %s", (email,), fetch=True)
-    if existing:
-        return redirect(url_for('signup_page', error='Email already registered'))
-        
-    password_hash = generate_password_hash(password)
-    is_admin = email == 'veeranpandian62@gmail.com'
-    
-    full_name_sanitized = sanitize_string(full_name, 100)
-    
-    execute_query(
-        "INSERT INTO users (email, full_name, password_hash, is_admin) VALUES (%s, %s, %s, %s)",
-        (email, full_name_sanitized, password_hash, is_admin)
-    )
-    
-    # Auto login after signup
-    row = execute_query("SELECT * FROM users WHERE email = %s", (email,), fetch=True)
-    user_data = row[0]
-    user_obj = User(user_data['id'], user_data['email'], user_data['full_name'], user_data['avatar_url'], user_data['is_admin'])
-    login_user(user_obj)
-    
-    return redirect(url_for('index'))
- 
-@app.route('/api/login', methods=['POST'])
-@rate_limit(limit=5, period=60)
-def api_login():
-    email = request.form.get('email')
-    password = request.form.get('password')
-    
-    if not email or not password:
-        return redirect(url_for('login_page', error='Missing email or password'))
-        
-    email = str(email).strip().lower()
-    password = str(password)
-    
-    if not is_valid_email(email) or len(password) > 128:
-        return redirect(url_for('login_page', error='Invalid credentials'))
-        
-    row = execute_query("SELECT * FROM users WHERE email = %s", (email,), fetch=True)
-    if row and len(row) > 0:
-        user_data = row[0]
-        if user_data['password_hash'] and check_password_hash(user_data['password_hash'], password):
-            user_obj = User(user_data['id'], user_data['email'], user_data['full_name'], user_data['avatar_url'], user_data['is_admin'])
-            login_user(user_obj)
-            return redirect(url_for('index'))
-            
-    return redirect(url_for('login_page', error='Invalid credentials'))
-
-@app.route('/api/logout')
+@app.route("/admin")
 @login_required
-def api_logout():
-    logout_user()
-    return redirect(url_for('index'))
+def admin_page():
+    if current_user.role == "manager":
+        return redirect(url_for("manager_page"))
+    if current_user.role != "admin":
+        abort(403)
+    return render_template("admin.html")
 
-@app.route('/api/user/reels')
+
+@app.route("/manager")
+@login_required
+@manager_required
+def manager_page():
+    return render_template("admin.html")
+
+
+@app.route("/privacy-policy")
+def privacy_policy():
+    return render_template("privacy-policy.html")
+
+
+@app.route("/terms")
+def terms():
+    return render_template("terms.html")
+
+
+@app.route("/<path:page>")
+def serve_any_page(page):
+    if ".." in page or page.startswith(("/", ".")) or "\\" in page:
+        abort(400)
+    if page in ("admin.html", "manager.html"):
+        if not current_user.is_authenticated:
+            return redirect(url_for("login_page", redirect="/admin"))
+        if current_user.role == "admin":
+            return render_template("admin.html")
+        if current_user.role == "manager":
+            return redirect(url_for("manager_page"))
+        abort(403)
+    if page == "my-reels.html" and not current_user.is_authenticated:
+        return redirect(url_for("login_page", redirect="/my-reels.html"))
+    if page.endswith(".html"):
+        try:
+            return render_template(page)
+        except Exception:
+            abort(404)
+    if page.startswith(("css/", "js/", "assets/", "api/")):
+        abort(404)
+    try:
+        return render_template(f"{page}.html")
+    except Exception:
+        return render_template("index.html")
+
+
+# ── PUBLIC CONFIG & AUTH APIS ──
+@app.route("/api/config")
+def api_public_config():
+    cfg = get_site_configs(public_only=True)
+    return jsonify({"configs": cfg, "csrf_token": get_csrf_token()})
+
+
+@app.route("/api/user/status")
+def user_status():
+    token = get_csrf_token()
+    if current_user.is_authenticated:
+        return jsonify({
+            "logged_in": True,
+            "id": current_user.id,
+            "full_name": current_user.full_name,
+            "avatar": current_user.avatar_url,
+            "email": current_user.email,
+            "role": current_user.role,
+            "is_admin": current_user.is_admin,
+            "is_manager": current_user.is_manager,
+            "csrf_token": token,
+        })
+    return jsonify({"logged_in": False, "role": "guest", "is_admin": False, "is_manager": False, "csrf_token": token})
+
+
+def _wants_json_response():
+    if request.is_json:
+        return True
+    accept = request.headers.get("Accept", "")
+    return "application/json" in accept and "text/html" not in accept
+
+
+def _safe_redirect_target(target):
+    if not target or not isinstance(target, str):
+        return url_for("index")
+    t = target.strip()
+    if t.startswith("//") or "://" in t or "\\" in t or "\r" in t or "\n" in t:
+        return url_for("index")
+    if not t.startswith("/"):
+        t = "/" + t
+    return t
+
+
+@app.route("/api/signup", methods=["POST"])
+@rate_limit(limit=6, period=60)
+def api_signup():
+    data = request.get_json(silent=True) if request.is_json else request.form
+    if not data:
+        return (jsonify({"error": "Invalid request."}), 400) if _wants_json_response() else redirect(url_for("signup_page", error="All fields are required."))
+
+    full_name = clean_text(data.get("full_name"), max_len=100)
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    next_url = data.get("redirect") or ""
+
+    def err_resp(msg, status=400):
+        if _wants_json_response():
+            return jsonify({"error": msg}), status
+        return redirect(url_for("signup_page", error=msg))
+
+    if not full_name or len(full_name) < 2:
+        return err_resp("Full name must be at least 2 characters.")
+    if not is_valid_email(email):
+        return err_resp("Please enter a valid email address.")
+    pw_ok, pw_err = validate_password(password)
+    if not pw_ok:
+        return err_resp(pw_err)
+
+    existing = execute_query("SELECT id FROM users WHERE email = %s", (email,), fetch_one=True)
+    if existing:
+        return err_resp("An account with this email already exists.", 409)
+
+    password_hash = generate_password_hash(password)
+    is_owner_admin = email in get_owner_admin_emails()
+    role = "admin" if is_owner_admin else "user"
+
+    user_row = execute_returning(
+        """
+        INSERT INTO users (email, full_name, password_hash, is_admin, role, is_active, last_login_at)
+        VALUES (%s, %s, %s, %s, %s, TRUE, CURRENT_TIMESTAMP)
+        RETURNING *
+        """,
+        (email, full_name, password_hash, is_owner_admin, role),
+    )
+    if not user_row:
+        return err_resp("Unable to create account right now.", 500)
+
+    user_obj = _user_from_row(user_row)
+    login_user(user_obj, remember=True)
+    session.permanent = True
+    db_cache.delete("overall_stats")
+    log_audit(user_obj, "user_signup", "user", user_obj.id, f"Email signup as {role}")
+
+    dest = _safe_redirect_target(next_url) if next_url else url_for("index")
+    if _wants_json_response():
+        return jsonify({"success": True, "redirect": dest, "role": role})
+    return redirect(dest)
+
+
+@app.route("/api/login", methods=["POST"])
+@rate_limit(limit=8, period=60)
+def api_login():
+    data = request.get_json(silent=True) if request.is_json else request.form
+    if not data:
+        return (jsonify({"error": "Invalid credentials."}), 400) if _wants_json_response() else redirect(url_for("login_page", error="Missing email or password"))
+
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    next_url = data.get("redirect") or ""
+
+    def err_resp(msg, status=401):
+        if _wants_json_response():
+            return jsonify({"error": msg}), status
+        return redirect(url_for("login_page", error=msg))
+
+    if not is_valid_email(email) or not isinstance(password, str) or len(password) > 128 or not password:
+        return err_resp("Invalid email or password.")
+
+    user_data = execute_query("SELECT * FROM users WHERE email = %s", (email,), fetch_one=True)
+    if not user_data or not user_data.get("password_hash") or not check_password_hash(user_data["password_hash"], password):
+        log_audit(None, "login_failed", "user", email, "Invalid password or unknown email")
+        return err_resp("Invalid email or password.")
+
+    if not user_data.get("is_active", True):
+        log_audit(None, "login_blocked_suspended", "user", user_data["id"], f"Suspended login attempt: {email}")
+        return err_resp("This account has been suspended. Please contact support.", 403)
+
+    execute_query("UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = %s", (user_data["id"],))
+    user_obj = _user_from_row(user_data)
+    login_user(user_obj, remember=True)
+    session.permanent = True
+    log_audit(user_obj, "user_login", "user", user_obj.id, f"Password login ({user_obj.role})")
+
+    if next_url:
+        dest = _safe_redirect_target(next_url)
+    elif user_obj.role == "admin":
+        dest = "/admin"
+    elif user_obj.role == "manager":
+        dest = "/manager"
+    else:
+        dest = url_for("index")
+
+    if _wants_json_response():
+        return jsonify({"success": True, "redirect": dest, "role": user_obj.role})
+    return redirect(dest)
+
+
+@app.route("/api/logout", methods=["GET", "POST"])
+def api_logout():
+    if current_user.is_authenticated:
+        log_audit(current_user, "user_logout", "user", current_user.id)
+        logout_user()
+    if _wants_json_response():
+        return jsonify({"success": True})
+    return redirect(url_for("index"))
+
+
+@app.route("/api/auth/forgot-password", methods=["POST"])
+@rate_limit(limit=4, period=120)
+def forgot_password():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body."}), 400
+    email = (data.get("email") or "").strip().lower()
+    if not is_valid_email(email):
+        return jsonify({"error": "Please enter a valid email address."}), 400
+
+    # Generic response prevents email enumeration while still processing valid accounts
+    user_row = execute_query("SELECT id, email, full_name, is_active FROM users WHERE email = %s", (email,), fetch_one=True)
+    if user_row and user_row.get("is_active", True):
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+        expires_at = datetime.utcnow() + timedelta(minutes=15)
+        execute_query("UPDATE password_reset_tokens SET used = TRUE WHERE user_id = %s AND used = FALSE", (user_row["id"],))
+        execute_query(
+            "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES (%s, %s, %s)",
+            (user_row["id"], token_hash, expires_at),
+        )
+        reset_url = f"{request.url_root.rstrip('/')}/forgot-password.html?token={raw_token}"
+        send_password_reset_email(user_row["email"], user_row.get("full_name") or "User", reset_url)
+        log_audit(None, "password_reset_requested", "user", user_row["id"], f"Reset requested for {email}")
+
+    return jsonify({"success": True, "message": "If an active account exists for that email, a password reset link has been sent."})
+
+
+@app.route("/api/auth/reset-password", methods=["POST"])
+@rate_limit(limit=5, period=120)
+def reset_password():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body."}), 400
+    raw_token = (data.get("token") or "").strip()
+    new_password = data.get("password") or ""
+
+    if not raw_token or len(raw_token) > 200:
+        return jsonify({"error": "Invalid or expired reset token."}), 400
+    pw_ok, pw_err = validate_password(new_password)
+    if not pw_ok:
+        return jsonify({"error": pw_err}), 400
+
+    token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+    token_row = execute_query(
+        """
+        SELECT prt.id, prt.user_id, prt.expires_at, prt.used, u.email, u.is_active
+        FROM password_reset_tokens prt
+        JOIN users u ON prt.user_id = u.id
+        WHERE prt.token_hash = %s
+        """,
+        (token_hash,),
+        fetch_one=True,
+    )
+    if not token_row or token_row["used"] or token_row["expires_at"] < datetime.utcnow():
+        return jsonify({"error": "This reset link is invalid or has expired."}), 400
+    if not token_row.get("is_active", True):
+        return jsonify({"error": "Account is suspended."}), 403
+
+    pw_hash = generate_password_hash(new_password)
+    execute_query("UPDATE users SET password_hash = %s WHERE id = %s", (pw_hash, token_row["user_id"]))
+    execute_query("UPDATE password_reset_tokens SET used = TRUE WHERE id = %s", (token_row["id"],))
+    log_audit(None, "password_reset_completed", "user", token_row["user_id"], f"Password updated for {token_row['email']}")
+    return jsonify({"success": True, "message": "Password updated successfully. You can now log in."})
+
+
+# ── GOOGLE OAUTH ──
+@app.route("/api/auth/google")
+def google_auth():
+    google_client_id = os.getenv("GOOGLE_CLIENT_ID")
+    if not google_client_id:
+        return redirect(url_for("login_page", error="Google OAuth is not configured on the server."))
+    redirect_uri = url_for("google_callback", _external=True)
+    scope = "https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+    next_url = request.args.get("next", "")
+    # Bind CSRF-like OAuth state nonce in session to prevent login CSRF
+    oauth_nonce = secrets.token_urlsafe(16)
+    session["oauth_nonce"] = oauth_nonce
+    state_payload = f"{oauth_nonce}|{next_url}" if next_url else oauth_nonce
+
+    auth_url = (
+        f"https://accounts.google.com/o/oauth2/v2/auth"
+        f"?client_id={urllib.parse.quote(google_client_id)}"
+        f"&redirect_uri={urllib.parse.quote(redirect_uri)}"
+        f"&response_type=code"
+        f"&scope={urllib.parse.quote(scope)}"
+        f"&state={urllib.parse.quote(state_payload)}"
+    )
+    return redirect(auth_url)
+
+
+@app.route("/api/auth/google/callback")
+def google_callback():
+    try:
+        code = request.args.get("code")
+        state = request.args.get("state", "")
+        if not code:
+            return redirect(url_for("login_page", error="No authorization code provided from Google."))
+
+        expected_nonce = session.pop("oauth_nonce", None)
+        next_target = ""
+        if state:
+            decoded_state = urllib.parse.unquote(state)
+            if "|" in decoded_state:
+                provided_nonce, next_target = decoded_state.split("|", 1)
+            else:
+                provided_nonce = decoded_state
+            if expected_nonce and not hmac.compare_digest(expected_nonce, provided_nonce):
+                return redirect(url_for("login_page", error="Invalid OAuth security state."))
+
+        google_client_id = os.getenv("GOOGLE_CLIENT_ID")
+        google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
+        redirect_uri = url_for("google_callback", _external=True)
+
+        resp = requests.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "code": code,
+                "client_id": google_client_id,
+                "client_secret": google_client_secret,
+                "redirect_uri": redirect_uri,
+                "grant_type": "authorization_code",
+            },
+            timeout=10,
+        )
+        token_resp = resp.json()
+        if resp.status_code != 200:
+            return redirect(url_for("login_page", error="Google authentication failed."))
+
+        access_token = token_resp.get("access_token")
+        user_info = requests.get(
+            "https://www.googleapis.com/oauth2/v2/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=10,
+        ).json()
+
+        email = (user_info.get("email") or "").strip().lower()
+        google_id = user_info.get("id")
+        full_name = clean_text(user_info.get("name"), 120) or "User"
+        avatar_url = user_info.get("picture")
+        if avatar_url and not is_safe_url(avatar_url, allow_relative=False):
+            avatar_url = None
+
+        if not email or not is_valid_email(email):
+            return redirect(url_for("login_page", error="Google account has no valid email."))
+
+        existing = execute_query(
+            "SELECT * FROM users WHERE google_id = %s OR email = %s",
+            (google_id, email),
+            fetch_one=True,
+        )
+        is_owner_admin = email in get_owner_admin_emails()
+
+        if existing:
+            if not existing.get("is_active", True):
+                return redirect(url_for("login_page", error="This account has been suspended."))
+            # Strictly preserve DB role unless owner admin bootstrap applies
+            new_role = "admin" if is_owner_admin else (existing.get("role") or ("admin" if existing.get("is_admin") else "user"))
+            new_is_admin = new_role == "admin"
+            user_data = execute_returning(
+                """
+                UPDATE users
+                SET google_id = %s, avatar_url = %s, full_name = %s,
+                    is_admin = %s, role = %s, last_login_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                RETURNING *
+                """,
+                (google_id, avatar_url, full_name, new_is_admin, new_role, existing["id"]),
+            )
+        else:
+            role = "admin" if is_owner_admin else "user"
+            user_data = execute_returning(
+                """
+                INSERT INTO users (email, google_id, full_name, avatar_url, is_admin, role, is_active, last_login_at)
+                VALUES (%s, %s, %s, %s, %s, %s, TRUE, CURRENT_TIMESTAMP)
+                RETURNING *
+                """,
+                (email, google_id, full_name, avatar_url, is_owner_admin, role),
+            )
+            db_cache.delete("overall_stats")
+
+        if not user_data:
+            return redirect(url_for("login_page", error="Database storage failed."))
+
+        user_obj = _user_from_row(user_data)
+        login_user(user_obj, remember=True)
+        session.permanent = True
+        log_audit(user_obj, "google_login", "user", user_obj.id, f"Google OAuth login ({user_obj.role})")
+
+        if next_target:
+            return redirect(_safe_redirect_target(next_target))
+        if user_obj.role == "admin":
+            return redirect("/admin")
+        if user_obj.role == "manager":
+            return redirect("/manager")
+        return redirect(url_for("index"))
+    except Exception as e:
+        app.logger.error(f"Google OAuth callback error: {e}")
+        return redirect(url_for("login_page", error="Google authentication error. Please try again."))
+
+
+# ── USER VAULT & ORDERS ──
+@app.route("/api/user/reels")
 @login_required
 def get_user_reels():
     cache_key = f"user_reels_{current_user.id}"
     cached = db_cache.get(cache_key, timeout=60)
     if cached is not None:
         return jsonify(cached)
-    rows = execute_query("SELECT * FROM user_reels WHERE user_id = %s", (current_user.id,), fetch=True)
+    rows = execute_query(
+        "SELECT id, title, drive_link, guide_link, created_at FROM user_reels WHERE user_id = %s ORDER BY created_at DESC",
+        (current_user.id,),
+        fetch=True,
+    )
     result = rows if rows else []
     db_cache.set(cache_key, result)
     return jsonify(result)
 
-# Google Auth Redirect
-@app.route('/api/auth/google')
-def google_auth():
-    google_client_id = os.getenv('GOOGLE_CLIENT_ID')
-    redirect_uri = url_for('google_callback', _external=True)
-    scope = "https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
-    
-    # Retrieve next/redirect URL parameter
-    next_url = request.args.get('next', '')
-    state_param = next_url if next_url else ''
-    
-    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?client_id={google_client_id}&redirect_uri={redirect_uri}&response_type=code&scope={scope}"
-    
-    if state_param:
-        import urllib.parse
-        auth_url += f"&state={urllib.parse.quote(state_param)}"
-        
-    return redirect(auth_url)
+
+@app.route("/api/user/orders")
+@login_required
+def get_user_orders():
+    rows = execute_query(
+        """
+        SELECT id, product_title, razorpay_order_id, razorpay_payment_id,
+               base_amount, discount_amount, tax_amount, amount, currency,
+               coupon_code, status, invoice_sent, created_at
+        FROM payments
+        WHERE user_id = %s AND status IN ('captured', 'manual', 'refunded')
+        ORDER BY created_at DESC
+        """,
+        (current_user.id,),
+        fetch=True,
+    )
+    return jsonify(rows if rows else [])
 
 
-@app.route('/api/auth/google/callback')
-def google_callback():
-    try:
-        code = request.args.get('code')
-        if not code:
-            return redirect(url_for('login_page', error='No code provided from Google'))
+@app.route("/api/user/orders/<int:order_id>/resend-invoice", methods=["POST"])
+@login_required
+@rate_limit(limit=3, period=120)
+def user_resend_invoice(order_id):
+    order = execute_query(
+        "SELECT * FROM payments WHERE id = %s AND user_id = %s AND status IN ('captured', 'manual')",
+        (order_id, current_user.id),
+        fetch_one=True,
+    )
+    if not order:
+        return jsonify({"error": "Order receipt not found."}), 404
 
-        google_client_id = os.getenv('GOOGLE_CLIENT_ID')
-        google_client_secret = os.getenv('GOOGLE_CLIENT_SECRET')
-        redirect_uri = url_for('google_callback', _external=True)
+    cfg = get_site_configs(public_only=True)
+    tax_rate = cfg.get("tax_rate_percent", 12)
+    currency = cfg.get("currency_symbol", "₹")
 
-        # 1. Exchange code for access token
-        token_url = "https://oauth2.googleapis.com/token"
-        token_data = {
-            "code": code,
-            "client_id": google_client_id,
-            "client_secret": google_client_secret,
-            "redirect_uri": redirect_uri,
-            "grant_type": "authorization_code"
-        }
-        resp = requests.post(token_url, data=token_data)
-        token_resp = resp.json()
-        
-        if resp.status_code != 200:
-            print(f"ERROR: Google Token Exchange failed: {token_resp}")
-            return redirect(url_for('login_page', error=f"Google Error: {token_resp.get('error_description', 'Token exchange failed')}"))
-
-        access_token = token_resp.get("access_token")
-
-        # 2. Get user info
-        user_info_resp = requests.get(
-            "https://www.googleapis.com/oauth2/v2/userinfo",
-            headers={"Authorization": f"Bearer {access_token}"}
-        ).json()
-
-        email = user_info_resp.get("email")
-        google_id = user_info_resp.get("id")
-        full_name = user_info_resp.get("name")
-        avatar_url = user_info_resp.get("picture")
-
-        if not email:
-            return redirect(url_for('login_page', error='Google account has no email'))
-
-        # 3. Check if user exists, else create
-        row = execute_query("SELECT * FROM users WHERE google_id = %s OR email = %s", (google_id, email), fetch=True)
-        
-        email_lower = email.lower()
-        is_admin = 'admin' in email_lower or email_lower == 'veeranpandian62@gmail.com'
-        
-        user_data = None
-        if row and len(row) > 0:
-            user_data = row[0]
-            # Ensure is_admin updates if user meets admin criteria
-            execute_query("UPDATE users SET google_id = %s, avatar_url = %s, full_name = %s, is_admin = %s WHERE id = %s", 
-                         (google_id, avatar_url, full_name, is_admin or user_data['is_admin'], user_data['id']))
-            # Refresh user data
-            row = execute_query("SELECT * FROM users WHERE id = %s", (user_data['id'],), fetch=True)
-            user_data = row[0]
-        else:
-            execute_query(
-                "INSERT INTO users (email, google_id, full_name, avatar_url, is_admin) VALUES (%s, %s, %s, %s, %s)",
-                (email, google_id, full_name, avatar_url, is_admin)
-            )
-            new_row = execute_query("SELECT * FROM users WHERE google_id = %s", (google_id,), fetch=True)
-            if new_row:
-                user_data = new_row[0]
-
-        if not user_data:
-            return redirect(url_for('login_page', error='Database storage failed'))
-
-        # 4. Login the user
-        user_obj = User(user_data['id'], user_data['email'], user_data['full_name'], user_data['avatar_url'], user_data['is_admin'])
-        login_user(user_obj)
-        
-        # Safe redirect to the requested page if state contains a next URL
-        state = request.args.get('state')
-        if state:
-            import urllib.parse
-            unquoted_state = urllib.parse.unquote(state).strip()
-            # Only redirect if it is a relative path (prevent open redirect vulnerabilities)
-            # Ensure it does not start with '//' and doesn't contain '://' to block absolute and protocol-relative URLs
-            if not unquoted_state.startswith('//') and '://' not in unquoted_state:
-                if unquoted_state.startswith('/') or unquoted_state.startswith('project-details.html') or unquoted_state.startswith('projects.html') or unquoted_state.startswith('contact.html'):
-                    # Handle cases where it doesn't start with a slash
-                    redirect_path = unquoted_state if unquoted_state.startswith('/') else '/' + unquoted_state
-                    return redirect(redirect_path)
-                
-        return redirect(url_for('index'))
-
-    except Exception as e:
-        print(f"CRITICAL ERROR in google_callback: {e}")
-        return redirect(url_for('login_page', error=f"System Error: {str(e)}"))
+    ok, err = send_invoice_email(
+        current_user.email,
+        current_user.full_name,
+        order.get("product_title") or "Digital Product",
+        float(order.get("base_amount") or order["amount"]),
+        float(order.get("discount_amount") or 0),
+        float(order.get("tax_amount") or 0),
+        float(order["amount"]),
+        order.get("razorpay_payment_id") or "MANUAL",
+        order.get("razorpay_order_id") or f"ORD-{order['id']}",
+        request.url_root,
+        currency=currency,
+        tax_rate=tax_rate,
+    )
+    if ok:
+        execute_query("UPDATE payments SET invoice_sent = TRUE, updated_at = CURRENT_TIMESTAMP WHERE id = %s", (order_id,))
+        return jsonify({"success": True, "message": "Invoice email sent to your inbox."})
+    return jsonify({"error": f"Could not send invoice email: {err}"}), 500
 
 
-@app.route('/api/stats/youtube')
+# ── YOUTUBE & STATS ──
+@app.route("/api/stats/youtube")
 def get_youtube_stats():
-    """Returns live YouTube statistics."""
-    yt = YouTubeStats()
-    data = yt.fetch_stats()
-    
-    # If successful, format the numbers for the frontend
-    if "error" not in data:
-        data['formatted_subs'] = yt.format_number(data['subscribers'])
-        data['formatted_views'] = yt.format_number(data['views'])
-        data['full_subs'] = data['subscribers']
-        data['full_views'] = data['views']
-    
-    return jsonify(data)
-
-@app.route('/api/youtube/videos')
-def get_youtube_videos():
-    """Returns a list of recent YouTube videos with pagination."""
-    page_token = request.args.get('pageToken')
-    yt = YouTubeStats()
-    result = yt.fetch_recent_videos(count=6, page_token=page_token)
-    return jsonify(result)
-
-
-
-@app.route('/api/pricing')
-def get_pricing():
-    """Returns service pricing with automatically calculated discounts."""
-    cached = db_cache.get('pricing', timeout=300)
+    cfg = get_site_configs(public_only=True)
+    channel_id = cfg.get("youtube_channel_id") or None
+    cached = db_cache.get(f"yt_stats_{channel_id}", timeout=120)
     if cached is not None:
         return jsonify(cached)
-    from backend.database import execute_query
-    rows = execute_query("SELECT * FROM service_pricing", fetch=True)
-    if rows is None:
-        return jsonify({"error": "Failed to fetch pricing"}), 500
-    
-    pricing = []
-    for row in rows:
-        base = float(row['base_price'])
-        sale = float(row['sale_price']) if row['sale_price'] else base
-        
-        # Calculate discount % automatically
-        disc_percent = 0
-        if base > sale:
-            disc_percent = ((base - sale) / base) * 100
-        
-        pricing.append({
-            "service": row['service_name'],
-            "category": row['category'],
-            "original_price": base,
-            "discount_percent": round(disc_percent, 2),
-            "discounted_price": sale
-        })
-    db_cache.set('pricing', pricing)
-    return jsonify(pricing)
 
-def clean_drive_url(url):
-    if not url:
-        return url
-    url = url.strip()
-    if 'drive.google.com' in url:
-        import re
-        match_d = re.search(r'/file/d/([a-zA-Z0-9_-]+)', url)
-        if match_d:
-            return f"https://lh3.googleusercontent.com/d/{match_d.group(1)}"
-        match_id = re.search(r'[?&]id=([a-zA-Z0-9_-]+)', url)
-        if match_id:
-            return f"https://lh3.googleusercontent.com/d/{match_id.group(1)}"
-    return url
+    yt = YouTubeStats(channel_id=channel_id)
+    data = yt.fetch_stats()
+    if "error" not in data:
+        data["formatted_subs"] = yt.format_number(data["subscribers"])
+        data["formatted_views"] = yt.format_number(data["views"])
+        data["full_subs"] = data["subscribers"]
+        data["full_views"] = data["views"]
+        db_cache.set(f"yt_stats_{channel_id}", data)
+    return jsonify(data)
 
-@app.route('/api/store')
-def get_store_products():
-    """Returns a list of digital products from the store."""
-    show_all = request.args.get('all') == 'true'
-    is_admin_user = current_user.is_authenticated and getattr(current_user, 'is_admin', False)
-    
-    # Cache only public store items to prevent cache collision for admin list vs public catalog
-    if not show_all or not is_admin_user:
-        cached = db_cache.get('store_products', timeout=120)
-        if cached is not None:
-            return jsonify(cached)
-            
-    from backend.database import execute_query
-    if show_all and is_admin_user:
-        rows = execute_query("SELECT * FROM store_products ORDER BY created_at DESC", fetch=True)
-    else:
-        rows = execute_query("SELECT * FROM store_products WHERE is_public = TRUE ORDER BY created_at DESC", fetch=True)
-        
-    if rows is None:
-        return jsonify({"error": "Failed to fetch store products"}), 500
-    
-    products = []
-    for row in rows:
-        base = float(row['price'])
-        sale = float(row['sale_price']) if row['sale_price'] else base
-        disc_percent = 0
-        if base > sale:
-            disc_percent = ((base - sale) / base) * 100
-            
-        products.append({
-            "id": encrypt_id(row['id']),
-            "title": row['title'],
-            "description": row['description'],
-            "original_price": base,
-            "sale_price": sale,
-            "discount_percent": round(disc_percent, 1),
-            "thumbnail": clean_drive_url(row['thumbnail_url']),
-            "tech_stack": row['tech_stack'],
-            "category": row['category'],
-            "source_code_link": row.get('source_code_link'),
-            "is_public": row.get('is_public', True),
-            "guide_link": row.get('guide_link')
-        })
-        
-    if not show_all or not is_admin_user:
-        db_cache.set('store_products', products)
-    return jsonify(products)
 
-@app.route('/api/youtube/search')
+@app.route("/api/youtube/videos")
+def get_youtube_videos():
+    cfg = get_site_configs(public_only=True)
+    channel_id = cfg.get("youtube_channel_id") or None
+    page_token = request.args.get("pageToken")
+    yt = YouTubeStats(channel_id=channel_id)
+    return jsonify(yt.fetch_recent_videos(count=6, page_token=page_token))
+
+
+@app.route("/api/youtube/search")
 def search_youtube_videos():
-    """Searches for YouTube videos."""
-    query = request.args.get('q', '')
-    yt = YouTubeStats()
-    videos = yt.search_videos(query=query, count=6)
-    return jsonify(videos)
+    cfg = get_site_configs(public_only=True)
+    channel_id = cfg.get("youtube_channel_id") or None
+    query = clean_text(request.args.get("q", ""), 100) or ""
+    yt = YouTubeStats(channel_id=channel_id)
+    return jsonify(yt.search_videos(query=query, count=6))
 
-from backend.clientcount import StudioStats
 
-@app.route('/api/stats/overall')
+@app.route("/api/stats/overall")
 def get_overall_stats():
-    cached = db_cache.get('overall_stats', timeout=60)
+    cached = db_cache.get("overall_stats", timeout=60)
     if cached is not None:
         return jsonify(cached)
     stats = StudioStats.get_overall_stats()
-    db_cache.set('overall_stats', stats)
+    db_cache.set("overall_stats", stats)
     return jsonify(stats)
 
-@app.route('/api/reviews')
-def get_reviews():
-    cached = db_cache.get('reviews', timeout=60)
+
+# ── PRICING & STORE ──
+@app.route("/api/pricing")
+def get_pricing():
+    cached = db_cache.get("pricing", timeout=180)
     if cached is not None:
         return jsonify(cached)
-    reviews = execute_query("SELECT * FROM reviews ORDER BY created_at DESC", fetch=True)
-    db_cache.set('reviews', reviews)
-    return jsonify(reviews)
+    rows = execute_query(
+        "SELECT * FROM service_pricing WHERE COALESCE(is_active, TRUE) = TRUE ORDER BY sort_order ASC, id ASC",
+        fetch=True,
+    )
+    if rows is None:
+        return jsonify({"error": "Failed to fetch pricing"}), 500
 
-@app.route('/api/user/status')
-def user_status():
-    if current_user.is_authenticated:
-        return jsonify({
-            "logged_in": True,
-            "full_name": current_user.full_name,
-            "avatar": current_user.avatar_url,
-            "email": current_user.email,
-            "is_admin": getattr(current_user, 'is_admin', False)
+    pricing = []
+    for row in rows:
+        base = float(row["base_price"])
+        sale = float(row["sale_price"]) if row.get("sale_price") is not None else base
+        disc_percent = ((base - sale) / base) * 100 if base > sale and base > 0 else 0
+        features_raw = row.get("features") or ""
+        features = [f.strip() for f in features_raw.split("|") if f.strip()] if features_raw else []
+        pricing.append({
+            "id": row["id"],
+            "service": row["service_name"],
+            "category": row["category"],
+            "original_price": base,
+            "discount_percent": round(disc_percent, 1),
+            "discounted_price": sale,
+            "description": row.get("description") or "",
+            "features": features,
+            "delivery_time": row.get("delivery_time") or "",
+            "is_featured": bool(row.get("is_featured", False)),
         })
-    return jsonify({"logged_in": False})
+    db_cache.set("pricing", pricing)
+    return jsonify(pricing)
 
-@app.route('/admin')
-@login_required
-@admin_required
-def admin_page():
-    return render_template('admin.html')
 
-@app.route('/api/store/<product_id>')
-def get_single_product(product_id):
-    """Returns details of a single product."""
-    real_id = decrypt_id(product_id)
-    if real_id is None:
-        return jsonify({"error": "Invalid Product ID format"}), 400
-        
-    from backend.database import execute_query
-    row = execute_query("SELECT * FROM store_products WHERE id = %s", (real_id,), fetch=True)
-    if not row:
-        return jsonify({"error": "Product not found"}), 404
-    p = row[0]
-    
-    # DevSecOps - Access Control check for private products
-    is_public = p.get('is_public', True)
-    if not is_public:
-        authorized = False
-        if current_user.is_authenticated:
-            if getattr(current_user, 'is_admin', False):
-                authorized = True
-            else:
-                # Check if this user has access to this product (match by product title in user_reels)
-                import html
-                title_escaped = html.escape(p['title'])
-                access_row = execute_query(
-                    "SELECT 1 FROM user_reels WHERE user_id = %s AND (LOWER(title) = LOWER(%s) OR LOWER(title) = LOWER(%s))",
-                    (current_user.id, p['title'], title_escaped),
-                    fetch=True
-                )
-                if access_row:
-                    authorized = True
-        
-        if not authorized:
-            return jsonify({"error": "Access denied. This is a private product."}), 403
- 
-    base = float(p['price'])
-    sale = float(p['sale_price']) if p['sale_price'] else base
-    disc_percent = 0
-    if base > sale:
-        disc_percent = ((base - sale) / base) * 100
-        
-    return jsonify({
-        "id": encrypt_id(p['id']),
-        "title": p['title'],
-        "description": p['description'],
+def _format_store_product(row, include_private_links=False):
+    base = float(row["price"])
+    sale = float(row["sale_price"]) if row.get("sale_price") is not None else base
+    disc_percent = ((base - sale) / base) * 100 if base > sale and base > 0 else 0
+    payload = {
+        "id": encrypt_id(row["id"]),
+        "raw_id": row["id"] if include_private_links else None,
+        "title": row["title"],
+        "description": row.get("description") or "",
         "original_price": base,
         "sale_price": sale,
         "discount_percent": round(disc_percent, 1),
-        "thumbnail": clean_drive_url(p['thumbnail_url']),
-        "tech_stack": p['tech_stack'],
-        "category": p['category'],
-        "source_code_link": p.get('source_code_link'),
-        "is_public": p.get('is_public', True),
-        "guide_link": p.get('guide_link')
+        "thumbnail": clean_drive_url(row.get("thumbnail_url") or ""),
+        "tech_stack": row.get("tech_stack") or "",
+        "category": row.get("category") or "project",
+        "is_public": bool(row.get("is_public", True)),
+        "badge_text": row.get("badge_text") or "",
+        "demo_url": row.get("demo_url") or "",
+        "version": row.get("version") or "1.0",
+        "downloads_count": int(row.get("downloads_count") or 0),
+        "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+    }
+    if include_private_links:
+        payload["source_code_link"] = row.get("source_code_link") or ""
+        payload["guide_link"] = row.get("guide_link") or ""
+    return payload
+
+
+@app.route("/api/store")
+def get_store_products():
+    show_all = request.args.get("all") == "true"
+    is_staff = current_user.is_authenticated and getattr(current_user, "is_manager", False)
+
+    if not show_all or not is_staff:
+        cached = db_cache.get("store_products", timeout=120)
+        if cached is not None:
+            return jsonify(cached)
+
+    if show_all and is_staff:
+        rows = execute_query("SELECT * FROM store_products ORDER BY created_at DESC", fetch=True)
+    else:
+        rows = execute_query("SELECT * FROM store_products WHERE is_public = TRUE ORDER BY created_at DESC", fetch=True)
+
+    if rows is None:
+        return jsonify({"error": "Failed to fetch store products"}), 500
+
+    # Security: Do NOT leak private source_code_link to unauthenticated/public catalog API
+    products = [_format_store_product(r, include_private_links=is_staff) for r in rows]
+    if not show_all or not is_staff:
+        db_cache.set("store_products", products)
+    return jsonify(products)
+
+
+@app.route("/api/store/<product_id>")
+def get_single_product(product_id):
+    real_id = decrypt_id(product_id)
+    if real_id is None:
+        return jsonify({"error": "Invalid Product ID format"}), 400
+
+    p = execute_query("SELECT * FROM store_products WHERE id = %s", (real_id,), fetch_one=True)
+    if not p:
+        return jsonify({"error": "Product not found"}), 404
+
+    is_staff = current_user.is_authenticated and getattr(current_user, "is_manager", False)
+    has_access = is_staff
+
+    if current_user.is_authenticated and not has_access:
+        access_row = execute_query(
+            "SELECT 1 FROM user_reels WHERE user_id = %s AND LOWER(title) = LOWER(%s)",
+            (current_user.id, p["title"]),
+            fetch_one=True,
+        )
+        if access_row:
+            has_access = True
+
+    if not p.get("is_public", True) and not has_access:
+        return jsonify({"error": "Access denied. This is a private product."}), 403
+
+    cfg = get_site_configs(public_only=True)
+    data = _format_store_product(p, include_private_links=has_access)
+    data["tax_rate_percent"] = float(cfg.get("tax_rate_percent", 12))
+    data["currency_symbol"] = cfg.get("currency_symbol", "₹")
+    data["owned"] = has_access and not is_staff
+    return jsonify(data)
+
+
+def _evaluate_coupon(code_raw, base_price):
+    if not code_raw or not isinstance(code_raw, str):
+        return None, 0.0, "No coupon provided."
+    code = clean_text(code_raw, 50).upper()
+    if not code:
+        return None, 0.0, "Invalid coupon code."
+
+    coupon = execute_query("SELECT * FROM coupons WHERE UPPER(code) = %s", (code,), fetch_one=True)
+    if not coupon or not coupon.get("is_active", True):
+        return None, 0.0, "Promo code is invalid or inactive."
+    if coupon.get("expires_at") and coupon["expires_at"] < datetime.utcnow():
+        return None, 0.0, "Promo code has expired."
+    max_uses = int(coupon.get("max_uses") or 0)
+    used_count = int(coupon.get("used_count") or 0)
+    if max_uses > 0 and used_count >= max_uses:
+        return None, 0.0, "Promo code usage limit reached."
+    min_order = float(coupon.get("min_order_amount") or 0)
+    if base_price < min_order:
+        return None, 0.0, f"Minimum order value of ₹{min_order:.0f} required for this code."
+
+    dval = float(coupon.get("discount_value") or 0)
+    if coupon["discount_type"] == "percent":
+        discount = round(min(base_price, base_price * (min(dval, 95.0) / 100.0)), 2)
+    else:
+        discount = round(min(base_price, max(0.0, dval)), 2)
+    return coupon, discount, None
+
+
+@app.route("/api/store/validate-coupon", methods=["POST"])
+@rate_limit(limit=15, period=60)
+def validate_coupon_endpoint():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request."}), 400
+    product_id = decrypt_id(data.get("product_id"))
+    code = data.get("coupon_code") or ""
+    if product_id is None:
+        return jsonify({"error": "Invalid product ID."}), 400
+
+    product = execute_query("SELECT * FROM store_products WHERE id = %s AND is_public = TRUE", (product_id,), fetch_one=True)
+    if not product:
+        return jsonify({"error": "Product not found."}), 404
+
+    base_price = float(product["sale_price"]) if product.get("sale_price") is not None else float(product["price"])
+    coupon, discount, err = _evaluate_coupon(code, base_price)
+    if err:
+        return jsonify({"error": err}), 400
+
+    cfg = get_site_configs(public_only=True)
+    tax_rate = float(cfg.get("tax_rate_percent", 12))
+    taxable = max(0.0, base_price - discount)
+    tax = round(taxable * (tax_rate / 100.0), 2)
+    total = round(taxable + tax, 2)
+    return jsonify({
+        "valid": True,
+        "code": coupon["code"],
+        "discount_amount": discount,
+        "tax_amount": tax,
+        "total_amount": total,
     })
 
-@app.route('/api/admin/users')
-@login_required
-@admin_required
-def admin_users():
-    """Fetch all users for project access assignment."""
-    rows = execute_query("SELECT id, email, full_name FROM users ORDER BY email ASC", fetch=True)
-    return jsonify(rows if rows else [])
 
-@app.route('/api/admin/pricing')
-@login_required
-@admin_required
-def admin_pricing():
-    """Fetch raw pricing details for service management."""
-    rows = execute_query("SELECT * FROM service_pricing ORDER BY id ASC", fetch=True)
-    return jsonify(rows if rows else [])
-
-@app.route('/api/admin/pricing/update', methods=['POST'])
-@login_required
-@admin_required
-def admin_pricing_update():
-    """Update service name, category, base_price, and sale_price for a service."""
-    try:
-        data = request.get_json()
-        pricing_id = data.get('id')
-        base_price = data.get('base_price')
-        sale_price = data.get('sale_price')
-        service_name = data.get('service_name')
-        category = data.get('category')
-        
-        if pricing_id is None or base_price is None:
-            return jsonify({"error": "Missing service id or base price"}), 400
-            
-        try:
-            pricing_id = int(pricing_id)
-        except (ValueError, TypeError):
-            return jsonify({"error": "Invalid service id"}), 400
-            
-        bp = validate_price(base_price)
-        if bp is None:
-            return jsonify({"error": "Invalid base price"}), 400
-            
-        sp = None
-        if sale_price is not None and str(sale_price).strip() != '':
-            sp = validate_price(sale_price)
-            if sp is None:
-                return jsonify({"error": "Invalid sale price"}), 400
-            if sp > bp:
-                return jsonify({"error": "Sale price cannot be greater than base price"}), 400
-                
-        fields = ["base_price = %s", "sale_price = %s"]
-        params = [bp, sp]
-        
-        if service_name is not None:
-            if not isinstance(service_name, str) or not service_name.strip():
-                return jsonify({"error": "Invalid service name"}), 400
-            fields.append("service_name = %s")
-            params.append(sanitize_string(service_name, 255))
-        if category is not None:
-            cat_val = validate_category(category)
-            if not cat_val:
-                return jsonify({"error": "Invalid category. Must be web, cybersecurity, or project"}), 400
-            fields.append("category = %s")
-            params.append(cat_val)
-            
-        params.append(pricing_id)
-        query = f"UPDATE service_pricing SET {', '.join(fields)} WHERE id = %s"
-        
-        execute_query(query, params)
-        # Clear cache
-        db_cache.delete('pricing')
-        return jsonify({"success": True})
-    except Exception as e:
-        app.logger.error(f"Error in pricing update: {e}")
-        return jsonify({"error": "Failed to update pricing option."}), 500
-
-@app.route('/api/admin/pricing/batch-update', methods=['POST'])
-@login_required
-@admin_required
-def admin_pricing_batch_update():
-    """Update multiple service parameters in a single request."""
-    try:
-        data = request.get_json()
-        if not isinstance(data, list):
-            return jsonify({"error": "Expected a list of updates"}), 400
-            
-        conn = get_db_connection()
-        if not conn:
-            return jsonify({"error": "Database connection failed"}), 500
-            
-        try:
-            with conn.cursor() as cur:
-                for item in data:
-                    pricing_id = item.get('id')
-                    base_price = item.get('base_price')
-                    sale_price = item.get('sale_price')
-                    service_name = item.get('service_name')
-                    category = item.get('category')
-                    
-                    if pricing_id is None or base_price is None:
-                        continue
-                        
-                    try:
-                        pricing_id = int(pricing_id)
-                    except (ValueError, TypeError):
-                        continue
-                        
-                    bp = validate_price(base_price)
-                    if bp is None:
-                        continue
-                        
-                    sp = None
-                    if sale_price is not None and str(sale_price).strip() != '':
-                        sp = validate_price(sale_price)
-                        if sp is None or sp > bp:
-                            continue
-                            
-                    fields = ["base_price = %s", "sale_price = %s"]
-                    params = [bp, sp]
-                    
-                    if service_name is not None:
-                        if not isinstance(service_name, str) or not service_name.strip():
-                            continue
-                        fields.append("service_name = %s")
-                        params.append(sanitize_string(service_name, 255))
-                    if category is not None:
-                        cat_val = validate_category(category)
-                        if not cat_val:
-                            continue
-                        fields.append("category = %s")
-                        params.append(cat_val)
-                        
-                    params.append(pricing_id)
-                    query = f"UPDATE service_pricing SET {', '.join(fields)} WHERE id = %s"
-                    cur.execute(query, params)
-            conn.commit()
-        except Exception as db_err:
-            conn.rollback()
-            app.logger.error(f"Batch Update Query Error: {db_err}")
-            return jsonify({"error": "Failed to update pricing catalog."}), 500
-        finally:
-            conn.close()
-            
-        # Clear cache
-        db_cache.delete('pricing')
-        return jsonify({"success": True})
-    except Exception as e:
-        app.logger.error(f"Error in batch pricing update: {e}")
-        return jsonify({"error": "Failed to process batch update request."}), 500
-
-@app.route('/api/admin/pricing/add', methods=['POST'])
-@login_required
-@admin_required
-def admin_pricing_add():
-    """Add a new service pricing option."""
-    try:
-        data = request.get_json()
-        service_name = data.get('service_name')
-        category = data.get('category', 'web')
-        base_price = data.get('base_price', 0)
-        sale_price = data.get('sale_price')
-        
-        if not service_name or not isinstance(service_name, str) or not service_name.strip():
-            return jsonify({"error": "Service name is required"}), 400
-            
-        service_name_sanitized = sanitize_string(service_name, 255)
-        cat_val = validate_category(category)
-        if not cat_val:
-            return jsonify({"error": "Invalid category. Must be web, cybersecurity, or project"}), 400
-            
-        bp = validate_price(base_price)
-        if bp is None:
-            return jsonify({"error": "Invalid base price. Must be a positive number."}), 400
-            
-        sp = None
-        if sale_price is not None and str(sale_price).strip() != '':
-            sp = validate_price(sale_price)
-            if sp is None:
-                return jsonify({"error": "Invalid sale price. Must be a positive number."}), 400
-            if sp > bp:
-                return jsonify({"error": "Sale price cannot be greater than base price."}), 400
-                
-        conn = get_db_connection()
-        if not conn:
-            return jsonify({"error": "Database connection failed"}), 500
-            
-        new_id = None
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO service_pricing (service_name, category, base_price, sale_price) VALUES (%s, %s, %s, %s) RETURNING id",
-                    (service_name_sanitized, cat_val, bp, sp)
-                )
-                new_id = cur.fetchone()[0]
-            conn.commit()
-        except Exception as db_err:
-            conn.rollback()
-            app.logger.error(f"Add Pricing Query Error: {db_err}")
-            return jsonify({"error": "Failed to add pricing item to database."}), 500
-        finally:
-            conn.close()
-            
-        # Clear cache
-        db_cache.delete('pricing')
-        return jsonify({"success": True, "id": new_id})
-    except Exception as e:
-        app.logger.error(f"Error in admin_pricing_add: {e}")
-        return jsonify({"error": "Failed to process add pricing request."}), 500
-
-@app.route('/api/admin/pricing/delete/<int:pricing_id>', methods=['POST'])
-@login_required
-@admin_required
-def admin_pricing_delete(pricing_id):
-    """Delete a service pricing option."""
-    try:
-        execute_query("DELETE FROM service_pricing WHERE id = %s", (pricing_id,))
-        # Clear cache
-        db_cache.delete('pricing')
-        return jsonify({"success": True})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-@app.route('/api/admin/store/add', methods=['POST'])
-@login_required
-@admin_required
-def admin_store_add():
-    """Add a new product to the store."""
-    try:
-        data = request.get_json()
-        title = data.get('title')
-        description = data.get('description')
-        price = data.get('price')
-        sale_price = data.get('sale_price')
-        thumbnail_url = data.get('thumbnail_url')
-        tech_stack = data.get('tech_stack')
-        category = data.get('category')
-        source_code_link = data.get('source_code_link')
-        is_public = data.get('is_public', True)
-        guide_link = data.get('guide_link')
-        
-        if not title or not isinstance(title, str) or not title.strip():
-            return jsonify({"error": "Title is required"}), 400
-            
-        title_sanitized = sanitize_string(title, 255)
-        description_sanitized = sanitize_string(description, 5000) if description else None
-        
-        bp = validate_price(price)
-        if bp is None:
-            return jsonify({"error": "Invalid price. Must be a positive number."}), 400
-            
-        sp = None
-        if sale_price is not None and str(sale_price).strip() != '':
-            sp = validate_price(sale_price)
-            if sp is None:
-                return jsonify({"error": "Invalid sale price. Must be a positive number."}), 400
-            if sp > bp:
-                return jsonify({"error": "Sale price cannot be greater than regular price."}), 400
-                
-        cat_val = validate_category(category)
-        if not cat_val:
-            return jsonify({"error": "Invalid category. Must be web, cybersecurity, or project"}), 400
-            
-        thumbnail_sanitized = sanitize_string(thumbnail_url, 1000) if thumbnail_url else None
-        tech_stack_sanitized = sanitize_string(tech_stack, 1000) if tech_stack else None
-        source_code_sanitized = sanitize_string(source_code_link, 1000) if source_code_link else None
-        guide_sanitized = sanitize_string(guide_link, 1000) if guide_link else None
-        is_public_bool = bool(is_public)
-        
-        execute_query(
-            "INSERT INTO store_products (title, description, price, sale_price, thumbnail_url, tech_stack, category, source_code_link, is_public, guide_link) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (title_sanitized, description_sanitized, bp, sp, thumbnail_sanitized, tech_stack_sanitized, cat_val, source_code_sanitized, is_public_bool, guide_sanitized)
-        )
-        # Clear cache
-        db_cache.delete('store_products')
-        db_cache.delete('overall_stats')
-        return jsonify({"success": True})
-    except Exception as e:
-        app.logger.error(f"Error in admin_store_add: {e}")
-        return jsonify({"error": "Failed to add store product."}), 500
-
-@app.route('/api/admin/store/update/<product_id>', methods=['POST'])
-@login_required
-@admin_required
-def admin_store_update(product_id):
-    """Modify a product in the store."""
-    real_id = decrypt_id(product_id)
-    if real_id is None:
-        return jsonify({"error": "Invalid Product ID format"}), 400
-        
-    try:
-
-        data = request.get_json()
-        title = data.get('title')
-        description = data.get('description')
-        price = data.get('price')
-        sale_price = data.get('sale_price')
-        thumbnail_url = data.get('thumbnail_url')
-        tech_stack = data.get('tech_stack')
-        category = data.get('category')
-        source_code_link = data.get('source_code_link')
-        is_public = data.get('is_public', True)
-        guide_link = data.get('guide_link')
-        
-        if not title or not isinstance(title, str) or not title.strip():
-            return jsonify({"error": "Title is required"}), 400
-            
-        title_sanitized = sanitize_string(title, 255)
-        description_sanitized = sanitize_string(description, 5000) if description else None
-        
-        bp = validate_price(price)
-        if bp is None:
-            return jsonify({"error": "Invalid price. Must be a positive number."}), 400
-            
-        sp = None
-        if sale_price is not None and str(sale_price).strip() != '':
-            sp = validate_price(sale_price)
-            if sp is None:
-                return jsonify({"error": "Invalid sale price. Must be a positive number."}), 400
-            if sp > bp:
-                return jsonify({"error": "Sale price cannot be greater than regular price."}), 400
-                
-        cat_val = validate_category(category)
-        if not cat_val:
-            return jsonify({"error": "Invalid category. Must be web, cybersecurity, or project"}), 400
-            
-        thumbnail_sanitized = sanitize_string(thumbnail_url, 1000) if thumbnail_url else None
-        tech_stack_sanitized = sanitize_string(tech_stack, 1000) if tech_stack else None
-        source_code_sanitized = sanitize_string(source_code_link, 1000) if source_code_link else None
-        guide_sanitized = sanitize_string(guide_link, 1000) if guide_link else None
-        is_public_bool = bool(is_public)
-        
-        execute_query(
-            "UPDATE store_products SET title = %s, description = %s, price = %s, sale_price = %s, thumbnail_url = %s, tech_stack = %s, category = %s, source_code_link = %s, is_public = %s, guide_link = %s WHERE id = %s",
-            (title_sanitized, description_sanitized, bp, sp, thumbnail_sanitized, tech_stack_sanitized, cat_val, source_code_sanitized, is_public_bool, guide_sanitized, real_id)
-        )
-        # Clear cache
-        db_cache.delete('store_products')
-        db_cache.delete('overall_stats')
-        return jsonify({"success": True})
-    except Exception as e:
-        app.logger.error(f"Error in admin_store_update: {e}")
-        return jsonify({"error": "Failed to update store product."}), 500
-
-@app.route('/api/admin/store/delete/<product_id>', methods=['POST'])
-@login_required
-@admin_required
-def admin_store_delete(product_id):
-    """Delete a product from the store."""
-    real_id = decrypt_id(product_id)
-    if real_id is None:
-        return jsonify({"error": "Invalid Product ID format"}), 400
-        
-    try:
-        execute_query("DELETE FROM store_products WHERE id = %s", (real_id,))
-        # Clear cache
-        db_cache.delete('store_products')
-        db_cache.delete('overall_stats')
-        return jsonify({"success": True})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-@app.route('/api/admin/access')
-@login_required
-@admin_required
-def admin_access_list():
-    """Fetch all user reels / project accesses with user email details."""
-    query = """
-        SELECT ur.id, ur.user_id, ur.title, ur.drive_link, ur.guide_link, ur.created_at, u.email, u.full_name
-        FROM user_reels ur
-        JOIN users u ON ur.user_id = u.id
-        ORDER BY ur.created_at DESC
-    """
-    rows = execute_query(query, fetch=True)
-    return jsonify(rows if rows else [])
-
-@app.route('/api/admin/access/grant', methods=['POST'])
-@login_required
-@admin_required
-def admin_access_grant():
-    """Grant a user access to a product (creates a user_reels entry)."""
-    try:
-        data = request.get_json()
-        user_id = data.get('user_id')
-        title = data.get('title')
-        drive_link = data.get('drive_link')
-        guide_link = data.get('guide_link')
-        
-        if not user_id or not title or not drive_link:
-            return jsonify({"error": "Missing user_id, title, or drive_link"}), 400
-            
-        try:
-            user_id = int(user_id)
-        except (ValueError, TypeError):
-            return jsonify({"error": "Invalid user_id"}), 400
-            
-        title_sanitized = sanitize_string(title, 255)
-        drive_sanitized = sanitize_string(drive_link, 1000)
-        guide_sanitized = sanitize_string(guide_link, 1000) if guide_link else None
-        
-        execute_query(
-            "INSERT INTO user_reels (user_id, title, drive_link, guide_link) VALUES (%s, %s, %s, %s)",
-            (user_id, title_sanitized, drive_sanitized, guide_sanitized)
-        )
-        # Clear user's cache
-        db_cache.delete(f"user_reels_{user_id}")
-        return jsonify({"success": True})
-    except Exception as e:
-        app.logger.error(f"Error in admin_access_grant: {e}")
-        return jsonify({"error": "Failed to grant user access."}), 500
-
-@app.route('/api/admin/access/revoke/<int:access_id>', methods=['POST'])
-@login_required
-@admin_required
-def admin_access_revoke(access_id):
-    """Revoke a user's access (deletes a user_reels entry)."""
-    try:
-        # Find user_id first to clear cache
-        row = execute_query("SELECT user_id FROM user_reels WHERE id = %s", (access_id,), fetch=True)
-        if row:
-            user_id = row[0]['user_id']
-            execute_query("DELETE FROM user_reels WHERE id = %s", (access_id,))
-            db_cache.delete(f"user_reels_{user_id}")
-        return jsonify({"success": True})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-def send_invoice_email_in_background(user_email, name, product_title, amount, payment_id, order_id, base_url):
-    """Sends a premium HTML and plain text invoice to the user after a successful purchase."""
-    import smtplib
-    import os
-    from email.message import EmailMessage
-    from datetime import datetime
-    
-    smtp_email = os.getenv('SMTP_EMAIL')
-    smtp_password = os.getenv('SMTP_PASSWORD')
-    if smtp_password:
-        smtp_password = smtp_password.replace(" ", "")
-        
-    if not smtp_email or not smtp_password:
-        app.logger.warning("[INVOICE SMTP] SMTP credentials not set, skipping invoice email.")
-        return
-        
-    try:
-        current_date = datetime.now().strftime("%B %d, %Y")
-        current_year = datetime.now().strftime("%Y")
-        my_items_url = f"{base_url}my-reels.html"
-        
-        tax = amount * 0.12
-        total_amount = amount + tax
-        
-        # Plain text version
-        body_text = f"""Hello {name},
-
-Thank you for your purchase at V Royals Studio!
-Your payment has been successfully processed and your project has been unlocked.
-
---- INVOICE DETAILS ---
-Date: {current_date}
-Product: {product_title}
-Base Price: INR {amount:.2f}
-Tax (12%): INR {tax:.2f}
-Total Paid: INR {total_amount:.2f}
-Payment ID: {payment_id}
-Order ID: {order_id}
-Status: SUCCESS
-
-You can access and download your purchased items here: {my_items_url}
-
-If you have any questions or require support, please reply directly to this email ({smtp_email}).
-
-Best regards,
-V Royals Studio
-"""
-
-        # HTML version
-        body_html = f"""<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    body {{
-      background-color: #050508;
-      color: #f0f0f3;
-      font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      margin: 0;
-      padding: 40px 20px;
-    }}
-    .invoice-card {{
-      max-width: 600px;
-      margin: 0 auto;
-      background-color: #0d0d14;
-      border: 1px solid rgba(245, 197, 24, 0.25);
-      border-radius: 18px;
-      padding: 40px;
-      box-shadow: 0 20px 40px rgba(0,0,0,0.5);
-    }}
-    .header {{
-      text-align: center;
-      margin-bottom: 40px;
-    }}
-    .logo {{
-      font-size: 24px;
-      font-weight: bold;
-      color: #f0f0f3;
-      text-decoration: none;
-    }}
-    .logo em {{
-      font-style: normal;
-      color: #f5c518;
-    }}
-    .title {{
-      font-size: 20px;
-      margin-top: 10px;
-      color: #8a8a9a;
-      text-transform: uppercase;
-      letter-spacing: 0.1em;
-    }}
-    .divider {{
-      height: 1px;
-      background: rgba(255,255,255,0.08);
-      margin: 30px 0;
-    }}
-    .details-grid {{
-      display: table;
-      width: 100%;
-      margin-bottom: 30px;
-    }}
-    .details-row {{
-      display: table-row;
-    }}
-    .details-cell {{
-      display: table-cell;
-      padding: 6px 0;
-      font-size: 14px;
-      color: #8a8a9a;
-    }}
-    .details-cell.right {{
-      text-align: right;
-      color: #f0f0f3;
-      font-weight: 600;
-    }}
-    .item-table {{
-      width: 100%;
-      border-collapse: collapse;
-      margin: 30px 0;
-    }}
-    .item-table th {{
-      text-align: left;
-      padding: 12px;
-      color: #8a8a9a;
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      border-bottom: 1px solid rgba(255,255,255,0.08);
-    }}
-    .item-table td {{
-      padding: 20px 12px;
-      border-bottom: 1px solid rgba(255,255,255,0.08);
-    }}
-    .item-name {{
-      font-size: 16px;
-      font-weight: bold;
-      color: #f0f0f3;
-    }}
-    .item-price {{
-      text-align: right;
-      font-size: 16px;
-      font-weight: bold;
-      color: #f5c518;
-    }}
-    .total-section {{
-      text-align: right;
-      margin-top: 20px;
-    }}
-    .total-label {{
-      font-size: 14px;
-      color: #8a8a9a;
-    }}
-    .total-amount {{
-      font-size: 28px;
-      font-weight: bold;
-      color: #f5c518;
-      margin-top: 5px;
-    }}
-    .button-container {{
-      text-align: center;
-      margin: 40px 0 20px;
-    }}
-    .btn {{
-      display: inline-block;
-      background: linear-gradient(135deg, #f5c518 0%, #d4aa0d 100%);
-      color: #050508 !important;
-      font-weight: bold;
-      text-decoration: none;
-      padding: 14px 30px;
-      border-radius: 8px;
-      font-size: 16px;
-    }}
-    .footer {{
-      text-align: center;
-      font-size: 12px;
-      color: #5a5a6a;
-      margin-top: 40px;
-      line-height: 1.5;
-    }}
-  </style>
-</head>
-<body>
-  <div class="invoice-card">
-    <div class="header">
-      <div class="logo">V<em> Royals</em> Studio</div>
-      <div class="title">Payment Invoice</div>
-    </div>
-    
-    <p>Hi {name},</p>
-    <p>Thank you for your purchase! Your payment has been successfully processed and your project has been unlocked. Here is your official invoice.</p>
-    
-    <div class="divider"></div>
-    
-    <div class="details-grid">
-      <div class="details-row">
-        <div class="details-cell">Date:</div>
-        <div class="details-cell right">{current_date}</div>
-      </div>
-      <div class="details-row">
-        <div class="details-cell">Payment ID:</div>
-        <div class="details-cell right">{payment_id}</div>
-      </div>
-      <div class="details-row">
-        <div class="details-cell">Order ID:</div>
-        <div class="details-cell right">{order_id}</div>
-      </div>
-      <div class="details-row">
-        <div class="details-cell">Status:</div>
-        <div class="details-cell right" style="color:#22c55e;">SUCCESS</div>
-      </div>
-    </div>
-    
-    <table class="item-table">
-      <thead>
-        <tr>
-          <th>Description</th>
-          <th style="text-align: right;">Amount</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>
-            <div class="item-name">{product_title}</div>
-            <div style="font-size: 12px; color: #8a8a9a; margin-top: 4px;">Digital product - Source Code & Lifetime Updates</div>
-          </td>
-          <td class="item-price">₹{amount:.2f}</td>
-        </tr>
-        <tr>
-          <td>
-            <div style="font-size: 14px; color: #8a8a9a; margin-top: 4px;">Tax (12%)</div>
-          </td>
-          <td class="item-price" style="color: #8a8a9a; font-weight: normal; padding-top: 8px;">₹{tax:.2f}</td>
-        </tr>
-      </tbody>
-    </table>
-    
-    <div class="total-section">
-      <span class="total-label">Total Paid</span>
-      <div class="total-amount">₹{total_amount:.2f}</div>
-    </div>
-    
-    <div class="button-container">
-      <a href="{my_items_url}" class="btn">Access Your Items</a>
-    </div>
-    
-    <div class="divider"></div>
-    
-    <div class="footer">
-      This is an automated receipt. If you have any questions or require support, please contact us at <a href="mailto:{smtp_email}" style="color: #f5c518; text-decoration: none;">{smtp_email}</a>.<br>
-      © {current_year} V Royals Studio. All rights reserved.
-    </div>
-  </div>
-</body>
-</html>
-"""
-
-        em = EmailMessage()
-        em['Subject'] = f"Invoice for your purchase of {product_title} — V Royals Studio"
-        em['From'] = smtp_email
-        em['To'] = user_email
-        em.set_content(body_text)
-        em.add_alternative(body_html, subtype='html')
-        
-        smtp_server = "smtp.gmail.com"
-        smtp_port = 587
-        
-        with smtplib.SMTP(smtp_server, smtp_port, timeout=15) as server:
-            server.starttls()
-            server.login(smtp_email, smtp_password)
-            server.send_message(em)
-            
-        app.logger.info(f"[INVOICE SMTP] Automatically sent purchase invoice for {product_title} to {user_email}")
-    except Exception as e:
-        app.logger.error(f"[INVOICE SMTP ERROR] Failed to send invoice email to {user_email}: {e}")
-
-@app.route('/api/db-status')
-def db_status():
-    """Checks the PostgreSQL connection status."""
-    conn = get_db_connection()
-    if conn:
-        conn.close()
-        return jsonify({"status": "connected", "message": "Successfully connected to Neon DB"})
-    return jsonify({"status": "error", "message": "Database connection failed"}), 500
-
-@app.route('/api/payment/create-order', methods=['POST'])
+# ── PAYMENT & CHECKOUT ──
+@app.route("/api/payment/create-order", methods=["POST"])
 @login_required
 @rate_limit(limit=10, period=60)
 def payment_create_order():
     if not razorpay_client:
-        return jsonify({"error": "Razorpay is not configured on the server. Please set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env"}), 500
-        
+        return jsonify({"error": "Payment gateway is not configured on the server."}), 500
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    product_id = decrypt_id(data.get("product_id"))
+    if product_id is None:
+        return jsonify({"error": "Invalid Product ID format"}), 400
+
+    product = execute_query("SELECT * FROM store_products WHERE id = %s AND is_public = TRUE", (product_id,), fetch_one=True)
+    if not product:
+        return jsonify({"error": "Product not found"}), 404
+
+    already_owned = execute_query(
+        "SELECT 1 FROM user_reels WHERE user_id = %s AND LOWER(title) = LOWER(%s)",
+        (current_user.id, product["title"]),
+        fetch_one=True,
+    )
+    if already_owned:
+        return jsonify({"error": "You already own this project in your Vault!"}), 400
+
+    base_price = float(product["sale_price"]) if product.get("sale_price") is not None else float(product["price"])
+    discount_amount = 0.0
+    applied_code = None
+
+    coupon_raw = data.get("coupon_code")
+    if coupon_raw and str(coupon_raw).strip():
+        coupon, discount_amount, c_err = _evaluate_coupon(str(coupon_raw), base_price)
+        if c_err:
+            return jsonify({"error": c_err}), 400
+        applied_code = coupon["code"]
+
+    cfg = get_site_configs(public_only=True)
+    tax_rate = float(cfg.get("tax_rate_percent", 12))
+    taxable = max(1.0, base_price - discount_amount)
+    tax = round(taxable * (tax_rate / 100.0), 2)
+    total_price = round(taxable + tax, 2)
+    amount_paise = round(total_price * 100)
+
+    if amount_paise <= 0:
+        return jsonify({"error": "Invalid payable amount"}), 400
+
     try:
-        data = request.get_json()
-        if not data:
-            return jsonify({"error": "Invalid request body"}), 400
-            
-        product_id_raw = data.get('product_id')
-        if product_id_raw is None:
-            return jsonify({"error": "Product ID is required"}), 400
-            
-        product_id = decrypt_id(product_id_raw)
-        if product_id is None:
-            return jsonify({"error": "Invalid Product ID format"}), 400
-            
-        # Fetch product from database
-        product_row = execute_query("SELECT * FROM store_products WHERE id = %s AND is_public = TRUE", (product_id,), fetch=True)
-        if not product_row:
-            return jsonify({"error": "Product not found"}), 404
-            
-        product = product_row[0]
-        base_price = float(product['sale_price']) if product['sale_price'] else float(product['price'])
-        
-        # Calculate 12% tax (for every 100 rupees tax is 12 rupees)
-        tax = base_price * 0.12
-        total_price = base_price + tax
-        
-        # Razorpay expects amount in paise (e.g. 100 paise = 1 INR)
-        amount_paise = int(total_price * 100)
-        
-        if amount_paise <= 0:
-            return jsonify({"error": "Invalid product price"}), 400
-            
-        # Create Razorpay Order
-        order_receipt = f"receipt_p{product_id}_u{current_user.id}_{int(time.time())}"
-        
-        order_data = {
-            'amount': amount_paise,
-            'currency': 'INR',
-            'receipt': order_receipt,
-            'notes': {
-                'product_id': str(product_id),
-                'user_id': str(current_user.id),
-                'product_title': product['title']
-            }
-        }
-        
-        razorpay_order = razorpay_client.order.create(data=order_data)
-        
+        order_receipt = f"vrs_p{product_id}_u{current_user.id}_{int(time.time())}"
+        razorpay_order = razorpay_client.order.create(data={
+            "amount": amount_paise,
+            "currency": "INR",
+            "receipt": order_receipt,
+            "notes": {
+                "product_id": str(product_id),
+                "user_id": str(current_user.id),
+                "product_title": product["title"][:100],
+                "coupon_code": applied_code or "",
+            },
+        })
+
+        # Persist pending order server-side so verification cannot be swapped to another product
+        execute_query(
+            """
+            INSERT INTO payments (
+                user_id, user_email, product_id, product_title,
+                razorpay_order_id, base_amount, discount_amount, tax_amount,
+                amount, currency, coupon_code, status
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'INR', %s, 'created')
+            """,
+            (
+                current_user.id,
+                current_user.email,
+                product_id,
+                product["title"],
+                razorpay_order["id"],
+                base_price,
+                discount_amount,
+                tax,
+                total_price,
+                applied_code,
+            ),
+        )
+
         return jsonify({
             "key_id": RAZORPAY_KEY_ID,
-            "amount": razorpay_order['amount'],
-            "currency": razorpay_order['currency'],
-            "order_id": razorpay_order['id'],
-            "product_title": product['title'],
+            "amount": razorpay_order["amount"],
+            "currency": razorpay_order["currency"],
+            "order_id": razorpay_order["id"],
+            "product_title": product["title"],
             "user_name": current_user.full_name,
-            "user_email": current_user.email
+            "user_email": current_user.email,
         })
-        
     except Exception as e:
         app.logger.error(f"Error creating Razorpay order: {e}")
-        return jsonify({"error": "Failed to initiate payment. Please try again."}), 500
+        return jsonify({"error": "Failed to initiate checkout. Please try again."}), 500
 
-@app.route('/api/payment/verify', methods=['POST'])
+
+@app.route("/api/payment/verify", methods=["POST"])
 @login_required
 @rate_limit(limit=10, period=60)
 def payment_verify():
     if not razorpay_client:
-        return jsonify({"error": "Razorpay is not configured"}), 500
-        
+        return jsonify({"error": "Payment gateway not configured."}), 500
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    razorpay_payment_id = clean_text(data.get("razorpay_payment_id"), 120)
+    razorpay_order_id = clean_text(data.get("razorpay_order_id"), 120)
+    razorpay_signature = clean_text(data.get("razorpay_signature"), 256)
+    product_id = decrypt_id(data.get("product_id"))
+
+    if not all([razorpay_payment_id, razorpay_order_id, razorpay_signature]) or product_id is None:
+        return jsonify({"error": "Missing or invalid payment verification parameters."}), 400
+
+    # Verify Razorpay cryptographic signature
     try:
-        data = request.get_json()
-        if not data:
-            return jsonify({"error": "Invalid request body"}), 400
-            
-        razorpay_payment_id = data.get('razorpay_payment_id')
-        razorpay_order_id = data.get('razorpay_order_id')
-        razorpay_signature = data.get('razorpay_signature')
-        product_id_raw = data.get('product_id')
-        
-        if not all([razorpay_payment_id, razorpay_order_id, razorpay_signature, product_id_raw]):
-            return jsonify({"error": "Missing signature verification details"}), 400
-            
-        product_id = decrypt_id(product_id_raw)
-        if product_id is None:
-            return jsonify({"error": "Invalid Product ID format"}), 400
+        razorpay_client.utility.verify_payment_signature({
+            "razorpay_order_id": razorpay_order_id,
+            "razorpay_payment_id": razorpay_payment_id,
+            "razorpay_signature": razorpay_signature,
+        })
+    except razorpay.errors.SignatureVerificationError:
+        log_audit(current_user, "payment_signature_tamper", "payment", razorpay_order_id, "Signature mismatch")
+        return jsonify({"error": "Payment signature verification failed."}), 400
 
-            
-        # Verify the signature securely
-        params_dict = {
-            'razorpay_order_id': razorpay_order_id,
-            'razorpay_payment_id': razorpay_payment_id,
-            'razorpay_signature': razorpay_signature
-        }
-        
-        try:
-            razorpay_client.utility.verify_payment_signature(params_dict)
-        except razorpay.errors.SignatureVerificationError:
-            app.logger.warning(f"Razorpay Signature Verification Failed: order {razorpay_order_id}")
-            return jsonify({"error": "Payment signature verification failed. Tampering detected."}), 400
-            
-        # Prevent payment replays/double processing by checking if this transaction was already logged
-        existing_payment = execute_query(
-            "SELECT 1 FROM payments WHERE razorpay_payment_id = %s OR razorpay_order_id = %s",
-            (razorpay_payment_id, razorpay_order_id),
-            fetch=True
-        )
-        if existing_payment:
-            return jsonify({"error": "This transaction has already been processed."}), 400
-            
-        # Fetch the product from store_products
-        product_row = execute_query("SELECT * FROM store_products WHERE id = %s", (product_id,), fetch=True)
-        if not product_row:
-            return jsonify({"error": "Product not found"}), 404
-            
-        product = product_row[0]
-        
-        # Grant user access to the product
-        # First check if the user already has access to this product
-        import html
-        title_escaped = html.escape(product['title'])
-        existing_reel = execute_query(
-            "SELECT 1 FROM user_reels WHERE user_id = %s AND (LOWER(title) = LOWER(%s) OR LOWER(title) = LOWER(%s))",
-            (current_user.id, product['title'], title_escaped),
-            fetch=True
-        )
-        if not existing_reel:
-            execute_query(
-                "INSERT INTO user_reels (user_id, title, drive_link, guide_link) VALUES (%s, %s, %s, %s)",
-                (current_user.id, product['title'], product['source_code_link'], product.get('guide_link'))
-            )
-            # Clear user reels cache
-            db_cache.delete(f"user_reels_{current_user.id}")
-            
-        # Log payment transaction
-        base_price = float(product['sale_price']) if product['sale_price'] else float(product['price'])
-        tax = base_price * 0.12
-        total_price = base_price + tax
+    # Replay & ownership verification against server-side order record
+    existing_pay_id = execute_query(
+        "SELECT 1 FROM payments WHERE razorpay_payment_id = %s",
+        (razorpay_payment_id,),
+        fetch_one=True,
+    )
+    if existing_pay_id:
+        return jsonify({"error": "This payment has already been processed."}), 400
+
+    order_row = execute_query(
+        "SELECT * FROM payments WHERE razorpay_order_id = %s",
+        (razorpay_order_id,),
+        fetch_one=True,
+    )
+    if not order_row:
+        return jsonify({"error": "Order record not found on server."}), 404
+    if order_row.get("user_id") != current_user.id or order_row.get("product_id") != product_id:
+        log_audit(current_user, "payment_order_mismatch", "payment", razorpay_order_id, f"User/Product mismatch: pid={product_id}")
+        return jsonify({"error": "Order verification mismatch."}), 403
+    if order_row.get("status") == "captured":
+        return jsonify({"error": "This order has already been captured."}), 400
+
+    product = execute_query("SELECT * FROM store_products WHERE id = %s", (product_id,), fetch_one=True)
+    if not product:
+        return jsonify({"error": "Product not found."}), 404
+
+    # Grant vault access if not already present
+    existing_reel = execute_query(
+        "SELECT 1 FROM user_reels WHERE user_id = %s AND LOWER(title) = LOWER(%s)",
+        (current_user.id, product["title"]),
+        fetch_one=True,
+    )
+    if not existing_reel:
         execute_query(
-            "INSERT INTO payments (user_id, product_id, razorpay_order_id, razorpay_payment_id, amount, status) VALUES (%s, %s, %s, %s, %s, %s)",
-            (current_user.id, product_id, razorpay_order_id, razorpay_payment_id, total_price, 'captured')
+            "INSERT INTO user_reels (user_id, title, drive_link, guide_link) VALUES (%s, %s, %s, %s)",
+            (current_user.id, product["title"], product.get("source_code_link") or "", product.get("guide_link")),
         )
-        
-        # Send automatic invoice email in a background thread
-        import threading
-        user_email = getattr(current_user, 'email', '')
-        user_name = getattr(current_user, 'full_name', 'Client')
-        if user_email:
-            threading.Thread(
-                target=send_invoice_email_in_background,
-                args=(user_email, user_name, product['title'], base_price, razorpay_payment_id, razorpay_order_id, request.url_root),
-                daemon=True
-            ).start()
-        
-        return jsonify({"success": True, "message": "Payment verified and project access granted!"})
-        
-    except Exception as e:
-        app.logger.error(f"Error in payment verification: {e}")
-        return jsonify({"error": "An error occurred during payment verification. Please contact support."}), 500
+        db_cache.delete(f"user_reels_{current_user.id}")
 
-@app.route('/api/reviews/submit', methods=['POST'])
+    execute_query(
+        "UPDATE store_products SET downloads_count = COALESCE(downloads_count, 0) + 1 WHERE id = %s",
+        (product_id,),
+    )
+    if order_row.get("coupon_code"):
+        execute_query(
+            "UPDATE coupons SET used_count = COALESCE(used_count, 0) + 1 WHERE UPPER(code) = UPPER(%s)",
+            (order_row["coupon_code"],),
+        )
 
+    execute_query(
+        """
+        UPDATE payments
+        SET razorpay_payment_id = %s, status = 'captured', updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s
+        """,
+        (razorpay_payment_id, order_row["id"]),
+    )
+    log_audit(current_user, "payment_captured", "payment", order_row["id"], f"Captured ₹{order_row['amount']} for {product['title']}")
+
+    # Send invoice synchronously so serverless deployments don't drop background threads
+    invoice_sent = False
+    auto_inv = str(get_config_value("auto_invoice_email", "true")).lower() in ("true", "1", "yes")
+    if auto_inv and current_user.email:
+        cfg = get_site_configs(public_only=True)
+        invoice_sent, _ = send_invoice_email(
+            current_user.email,
+            current_user.full_name,
+            product["title"],
+            float(order_row.get("base_amount") or order_row["amount"]),
+            float(order_row.get("discount_amount") or 0),
+            float(order_row.get("tax_amount") or 0),
+            float(order_row["amount"]),
+            razorpay_payment_id,
+            razorpay_order_id,
+            request.url_root,
+            currency=cfg.get("currency_symbol", "₹"),
+            tax_rate=cfg.get("tax_rate_percent", 12),
+        )
+        if invoice_sent:
+            execute_query("UPDATE payments SET invoice_sent = TRUE WHERE id = %s", (order_row["id"],))
+
+    return jsonify({
+        "success": True,
+        "invoice_sent": invoice_sent,
+        "message": "Payment verified and project access unlocked!",
+    })
+
+
+# ── REVIEWS ──
+@app.route("/api/reviews")
+def get_reviews():
+    cached = db_cache.get("reviews", timeout=60)
+    if cached is not None:
+        return jsonify(cached)
+    reviews = execute_query(
+        "SELECT id, user_name, user_role, rating, comment, avatar_url, item_name, is_featured, created_at FROM reviews WHERE COALESCE(is_approved, TRUE) = TRUE ORDER BY is_featured DESC, created_at DESC",
+        fetch=True,
+    )
+    result = reviews if reviews else []
+    db_cache.set("reviews", result)
+    return jsonify(result)
+
+
+@app.route("/api/reviews/submit", methods=["POST"])
 @login_required
 @rate_limit(limit=5, period=60)
 def submit_review():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    item_name = clean_text(data.get("item_name"), 255)
+    comment = clean_text(data.get("comment"), 1000, allow_newlines=True)
     try:
-        data = request.get_json()
-        if not data:
-            return jsonify({"error": "Invalid request body"}), 400
-        item_name = data.get('item_name')
-        rating = data.get('rating', 5)
-        comment = data.get('comment')
-        
-        try:
-            rating = int(rating)
-        except (ValueError, TypeError):
-            return jsonify({"error": "Rating must be an integer"}), 400
-            
-        if rating < 1 or rating > 5:
-            return jsonify({"error": "Rating must be between 1 and 5"}), 400
-            
-        if not comment or not str(comment).strip():
-            return jsonify({"error": "Comment is required"}), 400
-            
-        if len(str(comment)) > 1000:
-            return jsonify({"error": "Comment must be 1000 characters or less"}), 400
-            
-        # ── Anti-spam link detector ──
-        if contains_links(str(comment)):
-            return jsonify({"error": "Links/URLs are not allowed in reviews."}), 400
+        rating = int(data.get("rating", 5))
+    except (ValueError, TypeError):
+        return jsonify({"error": "Rating must be an integer"}), 400
 
-        # ── Access verification: Only allow reviews on assigned products ──
-        if not item_name or not str(item_name).strip():
-            return jsonify({"error": "Item name is required"}), 400
-            
-        item_name_str = str(item_name).strip()
-        import html
-        item_name_escaped = html.escape(item_name_str)
-        
-        access_check = execute_query(
-            "SELECT 1 FROM user_reels WHERE user_id = %s AND (LOWER(title) = LOWER(%s) OR LOWER(title) = LOWER(%s))",
-            (current_user.id, item_name_str, item_name_escaped),
-            fetch=True
-        )
-        if not access_check:
-            return jsonify({"error": "You can only review projects assigned to your account."}), 403
+    if rating < 1 or rating > 5:
+        return jsonify({"error": "Rating must be between 1 and 5"}), 400
+    if not comment or len(comment) < 3:
+        return jsonify({"error": "Comment must be at least 3 characters."}), 400
+    if contains_links(comment):
+        return jsonify({"error": "Links/URLs are not allowed in reviews."}), 400
+    if not item_name:
+        return jsonify({"error": "Item name is required"}), 400
 
-        import html
-        comment_sanitized = html.escape(str(comment).strip())
-        item_name_sanitized = html.escape(item_name_str)
-        
-        execute_query(
-            "INSERT INTO reviews (user_id, user_name, rating, comment, avatar_url, item_name) VALUES (%s, %s, %s, %s, %s, %s)",
-            (current_user.id, current_user.full_name, rating, comment_sanitized, current_user.avatar_url, item_name_sanitized)
-        )
-        # Clear cache when reviews change
-        db_cache.delete('reviews')
-        db_cache.delete('overall_stats')
-        return jsonify({"success": True, "message": "Review submitted successfully!"})
-    except Exception as e:
-        app.logger.error(f"Error submitting review: {e}")
-        return jsonify({"error": "Failed to submit review."}), 500
+    access_check = execute_query(
+        "SELECT 1 FROM user_reels WHERE user_id = %s AND LOWER(title) = LOWER(%s)",
+        (current_user.id, item_name),
+        fetch_one=True,
+    )
+    if not access_check:
+        return jsonify({"error": "You can only review projects assigned to your account."}), 403
+
+    execute_query(
+        "INSERT INTO reviews (user_id, user_name, rating, comment, avatar_url, item_name, is_approved) VALUES (%s, %s, %s, %s, %s, %s, TRUE)",
+        (current_user.id, current_user.full_name, rating, comment, current_user.avatar_url, item_name),
+    )
+    db_cache.delete("reviews")
+    db_cache.delete("overall_stats")
+    return jsonify({"success": True, "message": "Review submitted successfully!"})
 
 
-
+# ── CONTACT & OTP ──
 def generate_otp_signature(email, otp, expiration):
-    secret = app.secret_key.encode() if app.secret_key else b'default_secret'
+    secret = app.secret_key.encode()
     message = f"{email}:{otp}:{expiration}".encode()
     return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
-@app.route('/api/contact/send-otp', methods=['POST'])
+
+@app.route("/api/contact/send-otp", methods=["POST"])
 @rate_limit(limit=3, period=60)
 def send_contact_otp():
-    try:
-        data = request.get_json()
-        if not data:
-            return jsonify({"error": "Invalid request body"}), 400
-        email_addr = str(data.get('email', '')).strip().lower()
-        name = str(data.get('name', '')).strip()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
 
-        # ── Input Validation ──
-        if not email_addr or not name:
-            return jsonify({"error": "Name and email are required"}), 400
-        if not is_safe_for_headers(name) or not is_safe_for_headers(email_addr):
-            return jsonify({"error": "Name and email cannot contain newline characters."}), 400
-        if len(name) < 2 or len(name) > 100:
-            return jsonify({"error": "Name must be between 2 and 100 characters"}), 400
-        if not is_valid_email(email_addr) or len(email_addr) > 255:
-            return jsonify({"error": "Please enter a valid email address"}), 400
+    email_addr = (data.get("email") or "").strip().lower()
+    name = clean_text(data.get("name"), 100)
 
-            
-        otp = str(random.randint(100000, 999999))
-        expiration = int(time.time()) + 600 # 10 minutes expiry
-        signature = generate_otp_signature(email_addr, otp, expiration)
-        
-        # Send OTP email
-        subject = "Your V Royals Studio Verification Code"
-        body = f"Hello {name},\n\nYour contact form verification code is: {otp}\n\nThis code will expire in 10 minutes.\n\nBest regards,\nV Royals Studio"
-        
-        em = EmailMessage()
-        em.set_content(body)
-        em['Subject'] = subject
-        em['From'] = os.getenv('SMTP_EMAIL')
-        em['To'] = email_addr
-        
-        smtp_server = "smtp.gmail.com"
-        smtp_port = 587
-        smtp_email = os.getenv('SMTP_EMAIL')
-        smtp_password = os.getenv('SMTP_PASSWORD')
-        if smtp_password:
-            smtp_password = smtp_password.replace(" ", "")
-        
-        if not smtp_email or not smtp_password:
-            print("Warning: SMTP credentials not set. Returning OTP in response for dev purposes.")
+    if not email_addr or not name:
+        return jsonify({"error": "Name and email are required"}), 400
+    if not is_safe_for_headers(name) or not is_safe_for_headers(email_addr):
+        return jsonify({"error": "Invalid characters in name or email."}), 400
+    if len(name) < 2:
+        return jsonify({"error": "Name must be at least 2 characters"}), 400
+    if not is_valid_email(email_addr):
+        return jsonify({"error": "Please enter a valid email address"}), 400
+
+    otp = str(random.randint(100000, 999999))
+    expiration = int(time.time()) + 600
+    signature = generate_otp_signature(email_addr, otp, expiration)
+
+    ok, err = send_otp_email(email_addr, name, otp)
+    if not ok:
+        if err == "SMTP credentials not configured" and not is_prod:
             return jsonify({
-                "success": True, 
-                "signature": signature, 
+                "success": True,
+                "signature": signature,
                 "expiration": expiration,
-                "dev_otp": otp # Fallback for dev environments without SMTP
+                "dev_otp": otp,
             })
-            
-        with smtplib.SMTP(smtp_server, smtp_port, timeout=10) as server:
-            server.starttls()
-            server.login(smtp_email, smtp_password)
-            server.send_message(em)
-            
-        return jsonify({"success": True, "signature": signature, "expiration": expiration})
-    except Exception as e:
-        app.logger.error(f"[OTP SMTP ERROR] {type(e).__name__}: {e}")
-        traceback.print_exc()
-        return jsonify({"error": "Failed to send OTP email."}), 500
+        return jsonify({"error": "Failed to send verification email. Please check email settings or try again."}), 500
 
-@app.route('/api/contact', methods=['POST'])
-@rate_limit(limit=3, period=60)
+    return jsonify({"success": True, "signature": signature, "expiration": expiration})
+
+
+@app.route("/api/contact", methods=["POST"])
+@rate_limit(limit=4, period=60)
 def api_contact():
-    try:
-        data = request.get_json()
-        if not data:
-            return jsonify({"error": "Invalid request body"}), 400
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
 
-        name        = str(data.get('name', '')).strip()
-        email_addr  = str(data.get('email', '')).strip().lower()
-        service     = str(data.get('service', '')).strip()
-        budget      = str(data.get('budget', '')).strip()
-        msg         = str(data.get('message', '')).strip()
-        otp         = str(data.get('otp', '')).strip()
-        signature   = str(data.get('signature', '')).strip()
-        expiration  = data.get('expiration')
+    name = clean_text(data.get("name"), 100)
+    email_addr = (data.get("email") or "").strip().lower()
+    service = clean_text(data.get("service"), 120) or ""
+    budget = clean_text(data.get("budget"), 120) or ""
+    msg = clean_text(data.get("message"), 2000, allow_newlines=True)
+    otp = str(data.get("otp") or "").strip()
+    signature = str(data.get("signature") or "").strip()
+    expiration = data.get("expiration")
 
-        # ── Input Validation ──
-        if not all([name, email_addr, msg, otp, signature, expiration]):
-            return jsonify({"error": "Missing required fields or OTP"}), 400
-        if not is_safe_for_headers(name) or not is_safe_for_headers(email_addr) or not is_safe_for_headers(service) or not is_safe_for_headers(budget):
-            return jsonify({"error": "Fields cannot contain newline characters."}), 400
-        if len(name) < 2 or len(name) > 100:
-            return jsonify({"error": "Name must be between 2 and 100 characters"}), 400
-        if not is_valid_email(email_addr) or len(email_addr) > 255:
-            return jsonify({"error": "Invalid email address"}), 400
+    if not name or len(name) < 2:
+        return jsonify({"error": "Name must be between 2 and 100 characters"}), 400
+    if not is_valid_email(email_addr):
+        return jsonify({"error": "Invalid email address"}), 400
+    if not msg or len(msg) < 10:
+        return jsonify({"error": "Message must be at least 10 characters"}), 400
+    if not is_safe_for_headers(name) or not is_safe_for_headers(service) or not is_safe_for_headers(budget):
+        return jsonify({"error": "Invalid characters in fields."}), 400
+    if contains_links(name) or contains_links(msg):
+        return jsonify({"error": "Links/URLs are not allowed in the name or message fields."}), 400
 
-        if len(msg) < 10:
-            return jsonify({"error": "Message must be at least 10 characters"}), 400
-        if len(msg) > 2000:
-            return jsonify({"error": "Message must be 2000 characters or less"}), 400
+    otp_required = str(get_config_value("contact_otp_required", "true")).lower() in ("true", "1", "yes")
+    if otp_required:
+        if not all([otp, signature, expiration]):
+            return jsonify({"error": "Email verification OTP is required."}), 400
         if len(otp) != 6 or not otp.isdigit():
-            return jsonify({"error": "Invalid OTP format"}), 400
-        # Validate service and budget against known safe values
-        allowed_services = {'Web Development', 'Project Development', 'Cybersecurity Services', 'Other', ''}
-        allowed_budgets  = {'Under ₹500', '₹500–₹2,000', '₹2,000–₹10,000', '₹10,000+', "Let's discuss", ''}
-        if service not in allowed_services:
-            return jsonify({"error": "Invalid service selection"}), 400
-        if budget not in allowed_budgets:
-            return jsonify({"error": "Invalid budget selection"}), 400
-
-        # ── Anti-spam: no links in name or message ──
-        if contains_links(name) or contains_links(msg):
-            return jsonify({"error": "Links/URLs are not allowed in the name or message fields."}), 400
-            
-        # Verify expiration
-        if int(time.time()) > int(expiration):
+            return jsonify({"error": "Invalid OTP format."}), 400
+        try:
+            exp_int = int(expiration)
+        except (ValueError, TypeError):
+            return jsonify({"error": "Invalid OTP expiration."}), 400
+        if int(time.time()) > exp_int:
             return jsonify({"error": "OTP has expired. Please request a new one."}), 400
-            
-        # Verify signature
-        expected_signature = generate_otp_signature(email_addr, otp, expiration)
-        if not hmac.compare_digest(expected_signature, signature):
-            return jsonify({"error": "Invalid OTP."}), 400
+        expected_sig = generate_otp_signature(email_addr, otp, exp_int)
+        if not hmac.compare_digest(expected_sig, signature):
+            return jsonify({"error": "Invalid verification code."}), 400
 
-        # Create admin email
-        subject = f"New Contact Form Submission from {name}"
-        body = f"Name: {name}\nEmail: {email_addr}\nService: {service}\nBudget: {budget}\n\nMessage:\n{msg}"
+    # Persist inquiry in DB so Admin & Manager can track, filter, and reply
+    inq = execute_returning(
+        """
+        INSERT INTO contact_inquiries (name, email, service, budget, message, status, ip_address)
+        VALUES (%s, %s, %s, %s, %s, 'new', %s)
+        RETURNING id
+        """,
+        (name, email_addr, service, budget, msg, get_client_ip()),
+    )
 
-        em = EmailMessage()
-        em.set_content(body)
-        em['Subject'] = subject
-        em['From'] = os.getenv('SMTP_EMAIL')
-        em['To'] = 'veeranpandian62@gmail.com'
-        em['Reply-To'] = email_addr
+    notify_email = get_config_value("contact_email", "veeranpandian62@gmail.com")
+    alert_ok, alert_err = send_contact_alert_email(notify_email, name, email_addr, service, budget, msg)
+    send_contact_confirmation_email(email_addr, name, service)
 
-        # Send email
-        smtp_server = "smtp.gmail.com"
-        smtp_port = 587
-        smtp_email = os.getenv('SMTP_EMAIL')
-        smtp_password = os.getenv('SMTP_PASSWORD')
-        if smtp_password:
-            smtp_password = smtp_password.replace(" ", "")
-        
-        if not smtp_email or not smtp_password:
-            return jsonify({"error": "Email sending failed. Please contact me directly."}), 500
+    if not alert_ok and not inq:
+        return jsonify({"error": f"Failed to send message: {alert_err}"}), 500
 
-        with smtplib.SMTP(smtp_server, smtp_port, timeout=10) as server:
-            server.starttls()
-            server.login(smtp_email, smtp_password)
-            server.send_message(em)
+    return jsonify({"success": True, "message": "Message verified and sent successfully!"})
 
-        return jsonify({"success": True, "message": "Message sent successfully!"})
+
+@app.route("/api/db-status")
+def db_status():
+    conn = get_db_connection()
+    if conn:
+        conn.close()
+        return jsonify({"status": "connected", "message": "Connected to PostgreSQL"})
+    return jsonify({"status": "error", "message": "Database connection failed"}), 500
+
+
+# ════════════════════════════════════════════════════════════════
+# MANAGER + ADMIN OPERATIONS CONSOLE APIS (@manager_required)
+# ════════════════════════════════════════════════════════════════
+
+@app.route("/api/manage/analytics")
+@login_required
+@manager_required
+def manage_analytics():
+    """Comprehensive revenue, orders, product performance, and lead analytics."""
+    with db_cursor() as cur:
+        cur.execute("""
+            SELECT
+                COALESCE(SUM(CASE WHEN status IN ('captured', 'manual') THEN amount ELSE 0 END), 0) AS gross_revenue,
+                COALESCE(SUM(CASE WHEN status IN ('captured', 'manual') THEN base_amount - discount_amount ELSE 0 END), 0) AS net_revenue,
+                COALESCE(SUM(CASE WHEN status IN ('captured', 'manual') THEN tax_amount ELSE 0 END), 0) AS total_tax,
+                COALESCE(SUM(CASE WHEN status IN ('captured', 'manual') THEN discount_amount ELSE 0 END), 0) AS total_discounts,
+                COUNT(*) FILTER (WHERE status IN ('captured', 'manual')) AS paid_orders,
+                COUNT(*) FILTER (WHERE status = 'created') AS pending_checkouts,
+                COUNT(*) FILTER (WHERE status = 'refunded') AS refunded_orders,
+                COALESCE(SUM(CASE WHEN status IN ('captured', 'manual') AND created_at >= NOW() - INTERVAL '30 days' THEN amount ELSE 0 END), 0) AS revenue_30d,
+                COALESCE(SUM(CASE WHEN status IN ('captured', 'manual') AND created_at >= NOW() - INTERVAL '7 days' THEN amount ELSE 0 END), 0) AS revenue_7d,
+                COALESCE(SUM(CASE WHEN status IN ('captured', 'manual') AND DATE(created_at) = CURRENT_DATE THEN amount ELSE 0 END), 0) AS revenue_today
+            FROM payments
+        """)
+        summary = dict(cur.fetchone() or {})
+
+        cur.execute("""
+            SELECT
+                (SELECT COUNT(*) FROM users) AS total_users,
+                (SELECT COUNT(*) FROM users WHERE created_at >= NOW() - INTERVAL '30 days') AS new_users_30d,
+                (SELECT COUNT(*) FROM store_products) AS total_products,
+                (SELECT COUNT(*) FROM store_products WHERE is_public = TRUE) AS public_products,
+                (SELECT COUNT(*) FROM user_reels) AS total_vault_grants,
+                (SELECT COUNT(*) FROM contact_inquiries WHERE status = 'new') AS open_inquiries,
+                (SELECT COUNT(*) FROM contact_inquiries) AS total_inquiries,
+                (SELECT COUNT(*) FROM reviews) AS total_reviews,
+                (SELECT COALESCE(ROUND(AVG(rating)::numeric, 2), 5.0) FROM reviews WHERE COALESCE(is_approved, TRUE) = TRUE) AS avg_rating
+        """)
+        counts = dict(cur.fetchone() or {})
+
+        cur.execute("""
+            SELECT
+                TO_CHAR(d::date, 'YYYY-MM-DD') AS day,
+                TO_CHAR(d::date, 'Mon DD') AS label,
+                COALESCE(SUM(CASE WHEN p.status IN ('captured', 'manual') THEN p.amount ELSE 0 END), 0) AS revenue,
+                COUNT(p.id) FILTER (WHERE p.status IN ('captured', 'manual')) AS orders
+            FROM generate_series(CURRENT_DATE - INTERVAL '29 days', CURRENT_DATE, INTERVAL '1 day') AS d
+            LEFT JOIN payments p ON DATE(p.created_at) = d::date
+            GROUP BY d::date
+            ORDER BY d::date ASC
+        """)
+        daily_series = [dict(r) for r in cur.fetchall()]
+
+        cur.execute("""
+            SELECT
+                TO_CHAR(m::date, 'YYYY-MM') AS month,
+                TO_CHAR(m::date, 'Mon YY') AS label,
+                COALESCE(SUM(CASE WHEN p.status IN ('captured', 'manual') THEN p.amount ELSE 0 END), 0) AS revenue,
+                COUNT(p.id) FILTER (WHERE p.status IN ('captured', 'manual')) AS orders
+            FROM generate_series(DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '5 months', DATE_TRUNC('month', CURRENT_DATE), INTERVAL '1 month') AS m
+            LEFT JOIN payments p ON DATE_TRUNC('month', p.created_at) = m::date
+            GROUP BY m::date
+            ORDER BY m::date ASC
+        """)
+        monthly_series = [dict(r) for r in cur.fetchall()]
+
+        cur.execute("""
+            SELECT
+                COALESCE(sp.title, p.product_title, 'Custom Item') AS title,
+                COALESCE(sp.category, 'project') AS category,
+                COUNT(p.id) AS sales_count,
+                COALESCE(SUM(p.amount), 0) AS revenue
+            FROM payments p
+            LEFT JOIN store_products sp ON p.product_id = sp.id
+            WHERE p.status IN ('captured', 'manual')
+            GROUP BY COALESCE(sp.title, p.product_title, 'Custom Item'), COALESCE(sp.category, 'project')
+            ORDER BY revenue DESC, sales_count DESC
+            LIMIT 8
+        """)
+        top_products = [dict(r) for r in cur.fetchall()]
+
+        cur.execute("""
+            SELECT
+                LOWER(COALESCE(sp.category, 'project')) AS category,
+                COUNT(DISTINCT sp.id) AS product_count,
+                COUNT(p.id) FILTER (WHERE p.status IN ('captured', 'manual')) AS sales_count,
+                COALESCE(SUM(CASE WHEN p.status IN ('captured', 'manual') THEN p.amount ELSE 0 END), 0) AS revenue
+            FROM store_products sp
+            LEFT JOIN payments p ON p.product_id = sp.id
+            GROUP BY LOWER(COALESCE(sp.category, 'project'))
+            ORDER BY revenue DESC
+        """)
+        category_breakdown = [dict(r) for r in cur.fetchall()]
+
+        cur.execute("""
+            SELECT p.id, COALESCE(p.user_email, u.email) AS user_email, u.full_name,
+                   COALESCE(p.product_title, sp.title, 'Digital Asset') AS product_title,
+                   p.amount, p.status, p.created_at
+            FROM payments p
+            LEFT JOIN users u ON p.user_id = u.id
+            LEFT JOIN store_products sp ON p.product_id = sp.id
+            ORDER BY p.created_at DESC
+            LIMIT 8
+        """)
+        recent_orders = [dict(r) for r in cur.fetchall()]
+
+    paid_count = int(summary.get("paid_orders") or 0)
+    gross = float(summary.get("gross_revenue") or 0)
+    avg_order_value = round(gross / paid_count, 2) if paid_count > 0 else 0.0
+
+    # Convert Decimal/datetime for clean JSON serialization
+    def _num(val):
+        return float(val) if val is not None else 0.0
+
+    return jsonify({
+        "kpis": {
+            "gross_revenue": _num(summary.get("gross_revenue")),
+            "net_revenue": _num(summary.get("net_revenue")),
+            "total_tax": _num(summary.get("total_tax")),
+            "total_discounts": _num(summary.get("total_discounts")),
+            "paid_orders": paid_count,
+            "pending_checkouts": int(summary.get("pending_checkouts") or 0),
+            "refunded_orders": int(summary.get("refunded_orders") or 0),
+            "avg_order_value": avg_order_value,
+            "revenue_30d": _num(summary.get("revenue_30d")),
+            "revenue_7d": _num(summary.get("revenue_7d")),
+            "revenue_today": _num(summary.get("revenue_today")),
+            "total_users": int(counts.get("total_users") or 0),
+            "new_users_30d": int(counts.get("new_users_30d") or 0),
+            "total_products": int(counts.get("total_products") or 0),
+            "public_products": int(counts.get("public_products") or 0),
+            "total_vault_grants": int(counts.get("total_vault_grants") or 0),
+            "open_inquiries": int(counts.get("open_inquiries") or 0),
+            "total_inquiries": int(counts.get("total_inquiries") or 0),
+            "total_reviews": int(counts.get("total_reviews") or 0),
+            "avg_rating": _num(counts.get("avg_rating")),
+        },
+        "daily_series": [
+            {"day": r["day"], "label": r["label"], "revenue": _num(r["revenue"]), "orders": int(r["orders"] or 0)}
+            for r in daily_series
+        ],
+        "monthly_series": [
+            {"month": r["month"], "label": r["label"], "revenue": _num(r["revenue"]), "orders": int(r["orders"] or 0)}
+            for r in monthly_series
+        ],
+        "top_products": [
+            {"title": r["title"], "category": r["category"], "sales_count": int(r["sales_count"] or 0), "revenue": _num(r["revenue"])}
+            for r in top_products
+        ],
+        "category_breakdown": [
+            {"category": r["category"], "product_count": int(r["product_count"] or 0), "sales_count": int(r["sales_count"] or 0), "revenue": _num(r["revenue"])}
+            for r in category_breakdown
+        ],
+        "recent_orders": [
+            {
+                "id": r["id"],
+                "customer": r.get("full_name") or r.get("user_email") or "Client",
+                "email": r.get("user_email") or "",
+                "product": r.get("product_title") or "Product",
+                "amount": _num(r["amount"]),
+                "status": r["status"],
+                "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+            }
+            for r in recent_orders
+        ],
+    })
+
+
+@app.route("/api/manage/orders")
+@login_required
+@manager_required
+def manage_orders():
+    status_filter = request.args.get("status", "").strip().lower()
+    query = """
+        SELECT p.*, u.full_name, u.email AS account_email, sp.title AS store_title
+        FROM payments p
+        LEFT JOIN users u ON p.user_id = u.id
+        LEFT JOIN store_products sp ON p.product_id = sp.id
+    """
+    params = []
+    if status_filter and validate_order_status(status_filter):
+        query += " WHERE p.status = %s"
+        params.append(status_filter)
+    query += " ORDER BY p.created_at DESC LIMIT 300"
+
+    rows = execute_query(query, tuple(params) if params else None, fetch=True) or []
+    result = []
+    for r in rows:
+        result.append({
+            "id": r["id"],
+            "user_id": r.get("user_id"),
+            "customer_name": r.get("full_name") or "Client",
+            "user_email": r.get("user_email") or r.get("account_email") or "",
+            "product_id": r.get("product_id"),
+            "product_title": r.get("product_title") or r.get("store_title") or "Digital Asset",
+            "razorpay_order_id": r.get("razorpay_order_id") or "",
+            "razorpay_payment_id": r.get("razorpay_payment_id") or "",
+            "base_amount": float(r.get("base_amount") or 0),
+            "discount_amount": float(r.get("discount_amount") or 0),
+            "tax_amount": float(r.get("tax_amount") or 0),
+            "amount": float(r.get("amount") or 0),
+            "currency": r.get("currency") or "INR",
+            "coupon_code": r.get("coupon_code") or "",
+            "status": r.get("status") or "created",
+            "invoice_sent": bool(r.get("invoice_sent", False)),
+            "notes": r.get("notes") or "",
+            "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+        })
+    return jsonify(result)
+
+
+@app.route("/api/manage/orders/create-manual", methods=["POST"])
+@login_required
+@manager_required
+def manage_create_manual_order():
+    """Record an offline/direct sale (e.g. UPI/Instagram) and optionally unlock Vault + send invoice."""
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    try:
+        user_id = int(data.get("user_id"))
+    except (ValueError, TypeError):
+        return jsonify({"error": "Valid customer user_id is required."}), 400
+
+    user_row = execute_query("SELECT id, email, full_name FROM users WHERE id = %s", (user_id,), fetch_one=True)
+    if not user_row:
+        return jsonify({"error": "Customer user not found."}), 404
+
+    product_title = clean_text(data.get("product_title"), 255)
+    product_id_enc = data.get("product_id")
+    product_row = None
+    if product_id_enc:
+        pid = decrypt_id(product_id_enc)
+        if pid is not None:
+            product_row = execute_query("SELECT * FROM store_products WHERE id = %s", (pid,), fetch_one=True)
+            if product_row and not product_title:
+                product_title = product_row["title"]
+
+    if not product_title:
+        return jsonify({"error": "Product or service title is required."}), 400
+
+    amount = validate_price(data.get("amount"))
+    if amount is None or amount <= 0:
+        return jsonify({"error": "Valid positive amount is required."}), 400
+
+    notes = clean_text(data.get("notes"), 500)
+    grant_vault = bool(data.get("grant_vault", True))
+    send_inv = bool(data.get("send_invoice", True))
+
+    cfg = get_site_configs(public_only=True)
+    tax_rate = float(cfg.get("tax_rate_percent", 12))
+    base_amount = round(amount / (1 + tax_rate / 100.0), 2) if tax_rate > 0 else amount
+    tax_amount = round(amount - base_amount, 2)
+    manual_order_id = f"MAN_{int(time.time())}_{user_id}"
+    manual_pay_id = f"DIRECT_{secrets.token_hex(4).upper()}"
+
+    order = execute_returning(
+        """
+        INSERT INTO payments (
+            user_id, user_email, product_id, product_title,
+            razorpay_order_id, razorpay_payment_id, base_amount, discount_amount,
+            tax_amount, amount, currency, status, notes
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, 0, %s, %s, 'INR', 'manual', %s)
+        RETURNING *
+        """,
+        (
+            user_row["id"],
+            user_row["email"],
+            product_row["id"] if product_row else None,
+            product_title,
+            manual_order_id,
+            manual_pay_id,
+            base_amount,
+            tax_amount,
+            amount,
+            notes,
+        ),
+    )
+    if not order:
+        return jsonify({"error": "Failed to record manual sale."}), 500
+
+    if grant_vault and product_row and product_row.get("source_code_link"):
+        existing_reel = execute_query(
+            "SELECT 1 FROM user_reels WHERE user_id = %s AND LOWER(title) = LOWER(%s)",
+            (user_row["id"], product_row["title"]),
+            fetch_one=True,
+        )
+        if not existing_reel:
+            execute_query(
+                "INSERT INTO user_reels (user_id, title, drive_link, guide_link, granted_by) VALUES (%s, %s, %s, %s, %s)",
+                (user_row["id"], product_row["title"], product_row["source_code_link"], product_row.get("guide_link"), current_user.id),
+            )
+            db_cache.delete(f"user_reels_{user_row['id']}")
+
+    if send_inv:
+        ok, _ = send_invoice_email(
+            user_row["email"],
+            user_row.get("full_name") or "Client",
+            product_title,
+            base_amount,
+            0.0,
+            tax_amount,
+            amount,
+            manual_pay_id,
+            manual_order_id,
+            request.url_root,
+            currency=cfg.get("currency_symbol", "₹"),
+            tax_rate=tax_rate,
+        )
+        if ok:
+            execute_query("UPDATE payments SET invoice_sent = TRUE WHERE id = %s", (order["id"],))
+
+    log_audit(current_user, "manual_order_created", "payment", order["id"], f"₹{amount} for {user_row['email']}")
+    return jsonify({"success": True, "order_id": order["id"]})
+
+
+@app.route("/api/manage/orders/<int:order_id>/status", methods=["POST"])
+@login_required
+@manager_required
+def manage_order_status(order_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+    status = validate_order_status(data.get("status"))
+    if not status:
+        return jsonify({"error": "Invalid order status."}), 400
+    notes = clean_text(data.get("notes"), 500)
+
+    execute_query(
+        "UPDATE payments SET status = %s, notes = COALESCE(%s, notes), updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+        (status, notes, order_id),
+    )
+    log_audit(current_user, "order_status_updated", "payment", order_id, f"Status -> {status}")
+    return jsonify({"success": True})
+
+
+@app.route("/api/manage/orders/<int:order_id>/resend-invoice", methods=["POST"])
+@login_required
+@manager_required
+def manage_resend_invoice(order_id):
+    order = execute_query(
+        """
+        SELECT p.*, u.full_name, u.email AS account_email
+        FROM payments p
+        LEFT JOIN users u ON p.user_id = u.id
+        WHERE p.id = %s
+        """,
+        (order_id,),
+        fetch_one=True,
+    )
+    if not order:
+        return jsonify({"error": "Order not found."}), 404
+    recipient = order.get("user_email") or order.get("account_email")
+    if not recipient or not is_valid_email(recipient):
+        return jsonify({"error": "No valid customer email on order."}), 400
+
+    cfg = get_site_configs(public_only=True)
+    ok, err = send_invoice_email(
+        recipient,
+        order.get("full_name") or "Client",
+        order.get("product_title") or "Digital Asset",
+        float(order.get("base_amount") or order["amount"]),
+        float(order.get("discount_amount") or 0),
+        float(order.get("tax_amount") or 0),
+        float(order["amount"]),
+        order.get("razorpay_payment_id") or f"MANUAL-{order['id']}",
+        order.get("razorpay_order_id") or f"ORD-{order['id']}",
+        request.url_root,
+        currency=cfg.get("currency_symbol", "₹"),
+        tax_rate=cfg.get("tax_rate_percent", 12),
+    )
+    if ok:
+        execute_query("UPDATE payments SET invoice_sent = TRUE, updated_at = CURRENT_TIMESTAMP WHERE id = %s", (order_id,))
+        log_audit(current_user, "invoice_resent", "payment", order_id, f"Sent to {recipient}")
+        return jsonify({"success": True, "message": f"Invoice sent to {recipient}"})
+    return jsonify({"error": f"Failed to send invoice: {err}"}), 500
+
+
+@app.route("/api/manage/orders/export")
+@login_required
+@manager_required
+def manage_export_orders():
+    rows = execute_query(
+        """
+        SELECT p.id, p.created_at, u.full_name, p.user_email, p.product_title,
+               p.base_amount, p.discount_amount, p.tax_amount, p.amount,
+               p.coupon_code, p.status, p.razorpay_order_id, p.razorpay_payment_id
+        FROM payments p
+        LEFT JOIN users u ON p.user_id = u.id
+        ORDER BY p.created_at DESC
+        """,
+        fetch=True,
+    ) or []
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["ID", "Date", "Customer", "Email", "Product", "Base", "Discount", "Tax", "Total", "Coupon", "Status", "Order ID", "Payment ID"])
+    for r in rows:
+        writer.writerow([
+            r["id"],
+            r["created_at"].isoformat() if r.get("created_at") else "",
+            sanitize_csv_cell(r.get("full_name") or ""),
+            sanitize_csv_cell(r.get("user_email") or ""),
+            sanitize_csv_cell(r.get("product_title") or ""),
+            r.get("base_amount") or 0,
+            r.get("discount_amount") or 0,
+            r.get("tax_amount") or 0,
+            r.get("amount") or 0,
+            sanitize_csv_cell(r.get("coupon_code") or ""),
+            sanitize_csv_cell(r.get("status") or ""),
+            sanitize_csv_cell(r.get("razorpay_order_id") or ""),
+            sanitize_csv_cell(r.get("razorpay_payment_id") or ""),
+        ])
+    log_audit(current_user, "orders_exported_csv", "payment", None, f"Exported {len(rows)} rows")
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=vroyals_sales_export.csv"},
+    )
+
+
+# ── INQUIRIES / LEADS ──
+@app.route("/api/manage/inquiries")
+@login_required
+@manager_required
+def manage_inquiries():
+    rows = execute_query(
+        """
+        SELECT ci.*, u.full_name AS handled_by_name
+        FROM contact_inquiries ci
+        LEFT JOIN users u ON ci.handled_by = u.id
+        ORDER BY ci.created_at DESC
+        LIMIT 250
+        """,
+        fetch=True,
+    ) or []
+    return jsonify([
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "email": r["email"],
+            "service": r.get("service") or "",
+            "budget": r.get("budget") or "",
+            "message": r["message"],
+            "status": r["status"],
+            "admin_notes": r.get("admin_notes") or "",
+            "handled_by_name": r.get("handled_by_name") or "",
+            "replied_at": r["replied_at"].isoformat() if r.get("replied_at") else None,
+            "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+        }
+        for r in rows
+    ])
+
+
+@app.route("/api/manage/inquiries/<int:inq_id>/update", methods=["POST"])
+@login_required
+@manager_required
+def manage_inquiry_update(inq_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+    status = validate_inquiry_status(data.get("status"))
+    if not status:
+        return jsonify({"error": "Invalid inquiry status."}), 400
+    notes = clean_text(data.get("admin_notes"), 1500, allow_newlines=True)
+
+    execute_query(
+        """
+        UPDATE contact_inquiries
+        SET status = %s, admin_notes = %s, handled_by = %s, updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s
+        """,
+        (status, notes, current_user.id, inq_id),
+    )
+    log_audit(current_user, "inquiry_updated", "inquiry", inq_id, f"Status -> {status}")
+    return jsonify({"success": True})
+
+
+@app.route("/api/manage/inquiries/<int:inq_id>/reply", methods=["POST"])
+@login_required
+@manager_required
+def manage_inquiry_reply(inq_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    subject = clean_text(data.get("subject"), 160)
+    reply_message = clean_text(data.get("message"), 3000, allow_newlines=True)
+    if not subject or not reply_message:
+        return jsonify({"error": "Subject and reply message are required."}), 400
+    if not is_safe_for_headers(subject):
+        return jsonify({"error": "Invalid characters in subject."}), 400
+
+    inq = execute_query("SELECT * FROM contact_inquiries WHERE id = %s", (inq_id,), fetch_one=True)
+    if not inq:
+        return jsonify({"error": "Inquiry not found."}), 404
+
+    ok, err = send_inquiry_reply_email(
+        inq["email"],
+        inq["name"],
+        subject,
+        reply_message,
+        staff_name=current_user.full_name,
+    )
+    if not ok:
+        return jsonify({"error": f"Email sending failed: {err}"}), 500
+
+    execute_query(
+        """
+        UPDATE contact_inquiries
+        SET status = CASE WHEN status = 'new' THEN 'in_progress' ELSE status END,
+            replied_at = CURRENT_TIMESTAMP,
+            handled_by = %s,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s
+        """,
+        (current_user.id, inq_id),
+    )
+    log_audit(current_user, "inquiry_replied", "inquiry", inq_id, f"Replied to {inq['email']}")
+    return jsonify({"success": True, "message": f"Reply sent to {inq['email']}"})
+
+
+# ── REVIEWS MODERATION ──
+@app.route("/api/manage/reviews")
+@login_required
+@manager_required
+def manage_reviews():
+    rows = execute_query("SELECT * FROM reviews ORDER BY created_at DESC", fetch=True) or []
+    return jsonify(rows)
+
+
+@app.route("/api/manage/reviews/<int:rev_id>/toggle", methods=["POST"])
+@login_required
+@manager_required
+def manage_review_toggle(rev_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+    field = data.get("field")
+    if field == "is_approved":
+        execute_query("UPDATE reviews SET is_approved = NOT COALESCE(is_approved, TRUE) WHERE id = %s", (rev_id,))
+    elif field == "is_featured":
+        execute_query("UPDATE reviews SET is_featured = NOT COALESCE(is_featured, FALSE) WHERE id = %s", (rev_id,))
+    else:
+        return jsonify({"error": "Invalid field"}), 400
+    db_cache.delete("reviews")
+    db_cache.delete("overall_stats")
+    log_audit(current_user, "review_toggled", "review", rev_id, f"Toggled {field}")
+    return jsonify({"success": True})
+
+
+@app.route("/api/manage/reviews/<int:rev_id>/delete", methods=["POST"])
+@login_required
+@manager_required
+def manage_review_delete(rev_id):
+    execute_query("DELETE FROM reviews WHERE id = %s", (rev_id,))
+    db_cache.delete("reviews")
+    db_cache.delete("overall_stats")
+    log_audit(current_user, "review_deleted", "review", rev_id)
+    return jsonify({"success": True})
+
+
+# ── COUPONS MANAGEMENT ──
+@app.route("/api/manage/coupons")
+@login_required
+@manager_required
+def manage_coupons():
+    rows = execute_query("SELECT * FROM coupons ORDER BY created_at DESC", fetch=True) or []
+    return jsonify([
+        {
+            "id": r["id"],
+            "code": r["code"],
+            "discount_type": r["discount_type"],
+            "discount_value": float(r["discount_value"]),
+            "min_order_amount": float(r.get("min_order_amount") or 0),
+            "max_uses": int(r.get("max_uses") or 0),
+            "used_count": int(r.get("used_count") or 0),
+            "expires_at": r["expires_at"].isoformat() if r.get("expires_at") else None,
+            "is_active": bool(r.get("is_active", True)),
+        }
+        for r in rows
+    ])
+
+
+@app.route("/api/manage/coupons/save", methods=["POST"])
+@login_required
+@manager_required
+def manage_coupon_save():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    code = (clean_text(data.get("code"), 50) or "").upper().replace(" ", "")
+    dtype = (data.get("discount_type") or "percent").lower()
+    dval = validate_price(data.get("discount_value"))
+    min_order = validate_price(data.get("min_order_amount") or 0) or 0.0
+    try:
+        max_uses = max(0, int(data.get("max_uses") or 0))
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid max uses count."}), 400
+    is_active = bool(data.get("is_active", True))
+
+    if not code or len(code) < 3 or not code.isalnum():
+        return jsonify({"error": "Coupon code must be 3–50 alphanumeric characters."}), 400
+    if dtype not in ("percent", "flat"):
+        return jsonify({"error": "Discount type must be percent or flat."}), 400
+    if dval is None or dval <= 0:
+        return jsonify({"error": "Discount value must be greater than 0."}), 400
+    if dtype == "percent" and dval > 95:
+        return jsonify({"error": "Percentage discount cannot exceed 95%."}), 400
+
+    expires_at = None
+    exp_str = (data.get("expires_at") or "").strip()
+    if exp_str:
+        try:
+            expires_at = datetime.fromisoformat(exp_str.replace("Z", ""))
+        except ValueError:
+            return jsonify({"error": "Invalid expiration date format."}), 400
+
+    execute_query(
+        """
+        INSERT INTO coupons (code, discount_type, discount_value, min_order_amount, max_uses, expires_at, is_active, created_by)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (code) DO UPDATE SET
+            discount_type = EXCLUDED.discount_type,
+            discount_value = EXCLUDED.discount_value,
+            min_order_amount = EXCLUDED.min_order_amount,
+            max_uses = EXCLUDED.max_uses,
+            expires_at = EXCLUDED.expires_at,
+            is_active = EXCLUDED.is_active
+        """,
+        (code, dtype, dval, min_order, max_uses, expires_at, is_active, current_user.id),
+    )
+    log_audit(current_user, "coupon_saved", "coupon", code, f"{dtype}:{dval}")
+    return jsonify({"success": True})
+
+
+@app.route("/api/manage/coupons/delete/<int:coupon_id>", methods=["POST"])
+@login_required
+@manager_required
+def manage_coupon_delete(coupon_id):
+    execute_query("DELETE FROM coupons WHERE id = %s", (coupon_id,))
+    log_audit(current_user, "coupon_deleted", "coupon", coupon_id)
+    return jsonify({"success": True})
+
+
+# ── PRICING, STORE & VAULT ACCESS (MANAGER + ADMIN) ──
+@app.route("/api/admin/users")
+@login_required
+@manager_required
+def admin_users():
+    rows = execute_query(
+        """
+        SELECT id, email, full_name, avatar_url,
+               COALESCE(role, CASE WHEN is_admin THEN 'admin' ELSE 'user' END) AS role,
+               COALESCE(is_active, TRUE) AS is_active,
+               last_login_at, created_at
+        FROM users
+        ORDER BY created_at DESC
+        """,
+        fetch=True,
+    ) or []
+    return jsonify([
+        {
+            "id": r["id"],
+            "email": r["email"],
+            "full_name": r.get("full_name") or "",
+            "avatar_url": r.get("avatar_url") or "",
+            "role": r["role"],
+            "is_active": bool(r["is_active"]),
+            "last_login_at": r["last_login_at"].isoformat() if r.get("last_login_at") else None,
+            "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+        }
+        for r in rows
+    ])
+
+
+@app.route("/api/admin/pricing")
+@login_required
+@manager_required
+def admin_pricing():
+    rows = execute_query("SELECT * FROM service_pricing ORDER BY sort_order ASC, id ASC", fetch=True)
+    return jsonify(rows if rows else [])
+
+
+@app.route("/api/admin/pricing/update", methods=["POST"])
+@login_required
+@manager_required
+def admin_pricing_update():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    try:
+        pricing_id = int(data.get("id"))
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid service id"}), 400
+
+    bp = validate_price(data.get("base_price"))
+    if bp is None:
+        return jsonify({"error": "Invalid base price"}), 400
+
+    sp = None
+    sale_raw = data.get("sale_price")
+    if sale_raw is not None and str(sale_raw).strip() != "":
+        sp = validate_price(sale_raw)
+        if sp is None:
+            return jsonify({"error": "Invalid sale price"}), 400
+        if sp > bp:
+            return jsonify({"error": "Sale price cannot be greater than base price"}), 400
+
+    fields = ["base_price = %s", "sale_price = %s", "updated_at = CURRENT_TIMESTAMP"]
+    params = [bp, sp]
+
+    if "service_name" in data:
+        sname = clean_text(data.get("service_name"), 255)
+        if not sname:
+            return jsonify({"error": "Invalid service name"}), 400
+        fields.append("service_name = %s")
+        params.append(sname)
+
+    if "category" in data:
+        cat_val = validate_category(data.get("category"))
+        if not cat_val:
+            return jsonify({"error": "Invalid category"}), 400
+        fields.append("category = %s")
+        params.append(cat_val)
+
+    if "description" in data:
+        fields.append("description = %s")
+        params.append(clean_text(data.get("description"), 1000))
+    if "features" in data:
+        fields.append("features = %s")
+        params.append(clean_text(data.get("features"), 2000))
+    if "delivery_time" in data:
+        fields.append("delivery_time = %s")
+        params.append(clean_text(data.get("delivery_time"), 100))
+    if "is_active" in data:
+        fields.append("is_active = %s")
+        params.append(bool(data.get("is_active")))
+
+    params.append(pricing_id)
+    execute_query(f"UPDATE service_pricing SET {', '.join(fields)} WHERE id = %s", tuple(params))
+    db_cache.delete("pricing")
+    log_audit(current_user, "pricing_updated", "service_pricing", pricing_id)
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/pricing/batch-update", methods=["POST"])
+@login_required
+@manager_required
+def admin_pricing_batch_update():
+    data = request.get_json(silent=True)
+    if not isinstance(data, list):
+        return jsonify({"error": "Expected a list of updates"}), 400
+
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed"}), 500
+
+    try:
+        with conn.cursor() as cur:
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    pricing_id = int(item.get("id"))
+                except (ValueError, TypeError):
+                    continue
+                bp = validate_price(item.get("base_price"))
+                if bp is None:
+                    continue
+                sp = None
+                if item.get("sale_price") is not None and str(item.get("sale_price")).strip() != "":
+                    sp = validate_price(item.get("sale_price"))
+                    if sp is None or sp > bp:
+                        continue
+                fields = ["base_price = %s", "sale_price = %s", "updated_at = CURRENT_TIMESTAMP"]
+                params = [bp, sp]
+                if "service_name" in item:
+                    sname = clean_text(item.get("service_name"), 255)
+                    if sname:
+                        fields.append("service_name = %s")
+                        params.append(sname)
+                if "category" in item:
+                    cat_val = validate_category(item.get("category"))
+                    if cat_val:
+                        fields.append("category = %s")
+                        params.append(cat_val)
+                if "delivery_time" in item:
+                    fields.append("delivery_time = %s")
+                    params.append(clean_text(item.get("delivery_time"), 100))
+                if "is_active" in item:
+                    fields.append("is_active = %s")
+                    params.append(bool(item.get("is_active")))
+                params.append(pricing_id)
+                cur.execute(f"UPDATE service_pricing SET {', '.join(fields)} WHERE id = %s", tuple(params))
+        conn.commit()
     except Exception as e:
-        app.logger.error(f"[CONTACT ERROR] {type(e).__name__}: {e}")
-        traceback.print_exc()
-        return jsonify({"error": "Failed to send message."}), 500
+        conn.rollback()
+        app.logger.error(f"Batch pricing error: {e}")
+        return jsonify({"error": "Failed to update pricing catalog."}), 500
+    finally:
+        conn.close()
 
-if __name__ == '__main__':
-    # Using dynamic port for deployment flexibility
-    port = int(os.environ.get('PORT', 5001))
-    app.run(host='0.0.0.0', port=port, debug=True)
+    db_cache.delete("pricing")
+    log_audit(current_user, "pricing_batch_updated", "service_pricing", None, f"{len(data)} rows")
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/pricing/add", methods=["POST"])
+@login_required
+@manager_required
+def admin_pricing_add():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    sname = clean_text(data.get("service_name"), 255)
+    cat_val = validate_category(data.get("category", "web"))
+    bp = validate_price(data.get("base_price", 0))
+    if not sname:
+        return jsonify({"error": "Service name is required."}), 400
+    if not cat_val:
+        return jsonify({"error": "Invalid category."}), 400
+    if bp is None:
+        return jsonify({"error": "Invalid base price."}), 400
+
+    sp = None
+    sale_raw = data.get("sale_price")
+    if sale_raw is not None and str(sale_raw).strip() != "":
+        sp = validate_price(sale_raw)
+        if sp is None or sp > bp:
+            return jsonify({"error": "Invalid sale price."}), 400
+
+    desc = clean_text(data.get("description"), 1000) or ""
+    features = clean_text(data.get("features"), 2000) or ""
+    delivery = clean_text(data.get("delivery_time"), 100) or ""
+
+    row = execute_returning(
+        """
+        INSERT INTO service_pricing (service_name, category, base_price, sale_price, description, features, delivery_time, is_active)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, TRUE)
+        RETURNING id
+        """,
+        (sname, cat_val, bp, sp, desc, features, delivery),
+    )
+    if not row:
+        return jsonify({"error": "Service name already exists or database error."}), 400
+
+    db_cache.delete("pricing")
+    log_audit(current_user, "pricing_added", "service_pricing", row["id"], sname)
+    return jsonify({"success": True, "id": row["id"]})
+
+
+@app.route("/api/admin/pricing/delete/<int:pricing_id>", methods=["POST"])
+@login_required
+@manager_required
+def admin_pricing_delete(pricing_id):
+    execute_query("DELETE FROM service_pricing WHERE id = %s", (pricing_id,))
+    db_cache.delete("pricing")
+    log_audit(current_user, "pricing_deleted", "service_pricing", pricing_id)
+    return jsonify({"success": True})
+
+
+def _validate_store_payload(data):
+    if not isinstance(data, dict):
+        return None, "Invalid request body."
+    title = clean_text(data.get("title"), 255)
+    if not title:
+        return None, "Product title is required."
+
+    bp = validate_price(data.get("price"))
+    if bp is None or bp <= 0:
+        return None, "Base price must be a positive number."
+
+    sp = None
+    sale_raw = data.get("sale_price")
+    if sale_raw is not None and str(sale_raw).strip() != "":
+        sp = validate_price(sale_raw)
+        if sp is None or sp > bp:
+            return None, "Sale price must be positive and cannot exceed base price."
+
+    cat_val = validate_category(data.get("category"))
+    if not cat_val:
+        return None, "Category must be web, cybersecurity, or project."
+
+    thumb = clean_text(data.get("thumbnail_url"), 1000)
+    if thumb and not is_safe_url(thumb, allow_relative=True):
+        return None, "Thumbnail URL must be a valid http(s) URL or /assets/ path."
+
+    source_link = clean_text(data.get("source_code_link"), 1000)
+    if not source_link or not is_safe_url(source_link, allow_relative=False):
+        return None, "Source code link must be a valid http(s) URL."
+
+    guide_link = clean_text(data.get("guide_link"), 1000)
+    if guide_link and not is_safe_url(guide_link, allow_relative=False):
+        return None, "Setup guide link must be a valid http(s) URL."
+
+    demo_url = clean_text(data.get("demo_url"), 1000)
+    if demo_url and not is_safe_url(demo_url, allow_relative=False):
+        return None, "Demo URL must be a valid http(s) URL."
+
+    return {
+        "title": title,
+        "description": clean_text(data.get("description"), 5000, allow_newlines=True) or "",
+        "price": bp,
+        "sale_price": sp,
+        "thumbnail_url": thumb or None,
+        "tech_stack": clean_text(data.get("tech_stack"), 1000) or "",
+        "category": cat_val,
+        "source_code_link": source_link,
+        "is_public": bool(data.get("is_public", True)),
+        "guide_link": guide_link or None,
+        "badge_text": clean_text(data.get("badge_text"), 60) or None,
+        "demo_url": demo_url or None,
+        "version": clean_text(data.get("version"), 40) or "1.0",
+    }, None
+
+
+@app.route("/api/admin/store/add", methods=["POST"])
+@login_required
+@manager_required
+def admin_store_add():
+    parsed, err = _validate_store_payload(request.get_json(silent=True))
+    if err:
+        return jsonify({"error": err}), 400
+
+    row = execute_returning(
+        """
+        INSERT INTO store_products (
+            title, description, price, sale_price, thumbnail_url, tech_stack,
+            category, source_code_link, is_public, guide_link, badge_text, demo_url, version
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id
+        """,
+        (
+            parsed["title"], parsed["description"], parsed["price"], parsed["sale_price"],
+            parsed["thumbnail_url"], parsed["tech_stack"], parsed["category"],
+            parsed["source_code_link"], parsed["is_public"], parsed["guide_link"],
+            parsed["badge_text"], parsed["demo_url"], parsed["version"],
+        ),
+    )
+    if not row:
+        return jsonify({"error": "Failed to create product (title may already exist)."}), 400
+
+    db_cache.delete("store_products")
+    db_cache.delete("overall_stats")
+    log_audit(current_user, "store_product_added", "store_product", row["id"], parsed["title"])
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/store/update/<product_id>", methods=["POST"])
+@login_required
+@manager_required
+def admin_store_update(product_id):
+    real_id = decrypt_id(product_id)
+    if real_id is None:
+        return jsonify({"error": "Invalid Product ID format"}), 400
+
+    parsed, err = _validate_store_payload(request.get_json(silent=True))
+    if err:
+        return jsonify({"error": err}), 400
+
+    execute_query(
+        """
+        UPDATE store_products
+        SET title = %s, description = %s, price = %s, sale_price = %s,
+            thumbnail_url = %s, tech_stack = %s, category = %s,
+            source_code_link = %s, is_public = %s, guide_link = %s,
+            badge_text = %s, demo_url = %s, version = %s, updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s
+        """,
+        (
+            parsed["title"], parsed["description"], parsed["price"], parsed["sale_price"],
+            parsed["thumbnail_url"], parsed["tech_stack"], parsed["category"],
+            parsed["source_code_link"], parsed["is_public"], parsed["guide_link"],
+            parsed["badge_text"], parsed["demo_url"], parsed["version"], real_id,
+        ),
+    )
+    db_cache.delete("store_products")
+    db_cache.delete("overall_stats")
+    log_audit(current_user, "store_product_updated", "store_product", real_id, parsed["title"])
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/store/delete/<product_id>", methods=["POST"])
+@login_required
+@manager_required
+def admin_store_delete(product_id):
+    real_id = decrypt_id(product_id)
+    if real_id is None:
+        return jsonify({"error": "Invalid Product ID format"}), 400
+    execute_query("DELETE FROM store_products WHERE id = %s", (real_id,))
+    db_cache.delete("store_products")
+    db_cache.delete("overall_stats")
+    log_audit(current_user, "store_product_deleted", "store_product", real_id)
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/access")
+@login_required
+@manager_required
+def admin_access_list():
+    rows = execute_query(
+        """
+        SELECT ur.id, ur.user_id, ur.title, ur.drive_link, ur.guide_link, ur.notes, ur.created_at, u.email, u.full_name
+        FROM user_reels ur
+        JOIN users u ON ur.user_id = u.id
+        ORDER BY ur.created_at DESC
+        """,
+        fetch=True,
+    )
+    return jsonify(rows if rows else [])
+
+
+@app.route("/api/admin/access/grant", methods=["POST"])
+@login_required
+@manager_required
+def admin_access_grant():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    try:
+        user_id = int(data.get("user_id"))
+    except (ValueError, TypeError):
+        return jsonify({"error": "Valid user_id is required."}), 400
+
+    title = clean_text(data.get("title"), 255)
+    drive_link = clean_text(data.get("drive_link"), 1000)
+    guide_link = clean_text(data.get("guide_link"), 1000)
+    notes = clean_text(data.get("notes"), 500)
+    notify_user = bool(data.get("notify_email", True))
+
+    if not title or not drive_link:
+        return jsonify({"error": "Project title and source link are required."}), 400
+    if not is_safe_url(drive_link, allow_relative=False):
+        return jsonify({"error": "Source link must be a valid http(s) URL."}), 400
+    if guide_link and not is_safe_url(guide_link, allow_relative=False):
+        return jsonify({"error": "Guide link must be a valid http(s) URL."}), 400
+
+    user_row = execute_query("SELECT id, email, full_name FROM users WHERE id = %s", (user_id,), fetch_one=True)
+    if not user_row:
+        return jsonify({"error": "Selected user does not exist."}), 404
+
+    execute_query(
+        "INSERT INTO user_reels (user_id, title, drive_link, guide_link, granted_by, notes) VALUES (%s, %s, %s, %s, %s, %s)",
+        (user_id, title, drive_link, guide_link or None, current_user.id, notes),
+    )
+    db_cache.delete(f"user_reels_{user_id}")
+    log_audit(current_user, "vault_access_granted", "user_reels", user_id, f"{title} -> {user_row['email']}")
+
+    if notify_user and user_row.get("email"):
+        send_access_granted_email(user_row["email"], user_row.get("full_name") or "Client", title, request.url_root)
+
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/access/revoke/<int:access_id>", methods=["POST"])
+@login_required
+@manager_required
+def admin_access_revoke(access_id):
+    row = execute_query("SELECT user_id, title FROM user_reels WHERE id = %s", (access_id,), fetch_one=True)
+    if row:
+        execute_query("DELETE FROM user_reels WHERE id = %s", (access_id,))
+        db_cache.delete(f"user_reels_{row['user_id']}")
+        log_audit(current_user, "vault_access_revoked", "user_reels", access_id, f"User {row['user_id']} - {row['title']}")
+    return jsonify({"success": True})
+
+
+# ════════════════════════════════════════════════════════════════
+# ADMIN-ONLY ROUTES (@admin_required — 403 for Managers & Users)
+# ════════════════════════════════════════════════════════════════
+
+@app.route("/api/admin/users/create", methods=["POST"])
+@login_required
+@admin_required
+def admin_create_user():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    email = (data.get("email") or "").strip().lower()
+    full_name = clean_text(data.get("full_name"), 120)
+    password = data.get("password") or ""
+    role = validate_role(data.get("role", "manager"))
+
+    if not is_valid_email(email):
+        return jsonify({"error": "Valid email address is required."}), 400
+    if not full_name or len(full_name) < 2:
+        return jsonify({"error": "Full name must be at least 2 characters."}), 400
+    pw_ok, pw_err = validate_password(password)
+    if not pw_ok:
+        return jsonify({"error": pw_err}), 400
+    if not role:
+        return jsonify({"error": "Role must be user, manager, or admin."}), 400
+
+    existing = execute_query("SELECT id FROM users WHERE email = %s", (email,), fetch_one=True)
+    if existing:
+        return jsonify({"error": "An account with this email already exists."}), 409
+
+    pw_hash = generate_password_hash(password)
+    user_row = execute_returning(
+        """
+        INSERT INTO users (email, full_name, password_hash, is_admin, role, is_active)
+        VALUES (%s, %s, %s, %s, %s, TRUE)
+        RETURNING id, email, full_name, role, is_active, created_at
+        """,
+        (email, full_name, pw_hash, role == "admin", role),
+    )
+    if not user_row:
+        return jsonify({"error": "Failed to create account."}), 500
+
+    db_cache.delete("overall_stats")
+    log_audit(current_user, "admin_created_user", "user", user_row["id"], f"{email} ({role})")
+    return jsonify({"success": True, "user": {
+        "id": user_row["id"],
+        "email": user_row["email"],
+        "full_name": user_row["full_name"],
+        "role": user_row["role"],
+        "is_active": user_row["is_active"],
+    }})
+
+
+@app.route("/api/admin/users/<int:user_id>/role", methods=["POST"])
+@login_required
+@admin_required
+def admin_update_user_role(user_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    if user_id == current_user.id:
+        return jsonify({"error": "You cannot modify or suspend your own active admin account."}), 400
+
+    target = execute_query("SELECT id, email, role FROM users WHERE id = %s", (user_id,), fetch_one=True)
+    if not target:
+        return jsonify({"error": "User not found."}), 404
+
+    if target["email"].lower() in get_owner_admin_emails():
+        return jsonify({"error": "Primary owner admin privileges cannot be revoked."}), 403
+
+    role = validate_role(data.get("role", target.get("role") or "user"))
+    if not role:
+        return jsonify({"error": "Invalid role."}), 400
+    is_active = bool(data.get("is_active", True))
+
+    execute_query(
+        "UPDATE users SET role = %s, is_admin = %s, is_active = %s WHERE id = %s",
+        (role, role == "admin", is_active, user_id),
+    )
+    db_cache.delete("overall_stats")
+    log_audit(current_user, "user_role_updated", "user", user_id, f"{target['email']} -> role={role}, active={is_active}")
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/users/<int:user_id>/reset-password", methods=["POST"])
+@login_required
+@admin_required
+def admin_set_user_password(user_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid request body"}), 400
+
+    new_password = data.get("password") or ""
+    pw_ok, pw_err = validate_password(new_password)
+    if not pw_ok:
+        return jsonify({"error": pw_err}), 400
+
+    target = execute_query("SELECT id, email FROM users WHERE id = %s", (user_id,), fetch_one=True)
+    if not target:
+        return jsonify({"error": "User not found."}), 404
+
+    execute_query("UPDATE users SET password_hash = %s WHERE id = %s", (generate_password_hash(new_password), user_id))
+    log_audit(current_user, "admin_password_reset", "user", user_id, f"Password set for {target['email']}")
+    return jsonify({"success": True})
+
+
+@app.route("/api/admin/configs")
+@login_required
+@admin_required
+def admin_get_configs():
+    rows = get_site_configs(public_only=False)
+    return jsonify([
+        {
+            "key": r["key"],
+            "value": r["value"] or "",
+            "value_type": r.get("value_type") or "string",
+            "category": r.get("category") or "general",
+            "label": r.get("label") or r["key"],
+            "description": r.get("description") or "",
+            "is_public": bool(r.get("is_public", True)),
+            "updated_at": r["updated_at"].isoformat() if r.get("updated_at") else None,
+        }
+        for r in rows
+    ])
+
+
+@app.route("/api/admin/configs/update", methods=["POST"])
+@login_required
+@admin_required
+def admin_update_configs():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected key-value map of configuration updates."}), 400
+
+    existing_rows = execute_query("SELECT key, value_type FROM site_configs", fetch=True) or []
+    allowed_keys = {r["key"]: r.get("value_type", "string") for r in existing_rows}
+
+    updated_keys = []
+    for k, raw_val in data.items():
+        if k not in allowed_keys:
+            continue
+        vtype = allowed_keys[k]
+        if vtype == "boolean":
+            val_str = "true" if str(raw_val).lower() in ("true", "1", "yes", "on") else "false"
+        elif vtype == "number":
+            num = validate_price(raw_val, max_val=1000)
+            if num is None:
+                return jsonify({"error": f"Invalid numeric value for {k}"}), 400
+            if k == "tax_rate_percent" and (num < 0 or num > 50):
+                return jsonify({"error": "Tax rate must be between 0% and 50%."}), 400
+            val_str = str(int(num) if num.is_integer() else num)
+        else:
+            val_str = clean_text(raw_val, 1500, allow_newlines=True) or ""
+            if k.endswith("_url") and val_str and not is_safe_url(val_str, allow_relative=True):
+                return jsonify({"error": f"Invalid URL for {k}"}), 400
+            if k.endswith("_email") and val_str and not is_valid_email(val_str):
+                return jsonify({"error": f"Invalid email for {k}"}), 400
+            if k == "announcement_link" and val_str and not (is_safe_url(val_str, allow_relative=True) or val_str.endswith(".html")):
+                return jsonify({"error": "Invalid announcement link."}), 400
+
+        execute_query(
+            "UPDATE site_configs SET value = %s, updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE key = %s",
+            (val_str, current_user.id, k),
+        )
+        updated_keys.append(k)
+
+    db_cache.delete("site_configs_public")
+    db_cache.delete("site_configs_all")
+    db_cache.delete("overall_stats")
+    log_audit(current_user, "site_configs_updated", "site_configs", None, f"Updated: {', '.join(updated_keys)}")
+    return jsonify({"success": True, "updated": updated_keys})
+
+
+@app.route("/api/admin/audit-logs")
+@login_required
+@admin_required
+def admin_audit_logs():
+    rows = execute_query("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200", fetch=True) or []
+    return jsonify([
+        {
+            "id": r["id"],
+            "actor_email": r.get("actor_email") or "system",
+            "actor_role": r.get("actor_role") or "",
+            "action": r["action"],
+            "target_type": r.get("target_type") or "",
+            "target_id": r.get("target_id") or "",
+            "details": r.get("details") or "",
+            "ip_address": r.get("ip_address") or "",
+            "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+        }
+        for r in rows
+    ])
+
+
+@app.route("/api/admin/email-logs")
+@login_required
+@admin_required
+def admin_email_logs():
+    rows = execute_query("SELECT * FROM email_logs ORDER BY created_at DESC LIMIT 150", fetch=True) or []
+    return jsonify([
+        {
+            "id": r["id"],
+            "recipient": r["recipient"],
+            "subject": r["subject"],
+            "email_type": r["email_type"],
+            "status": r["status"],
+            "error_message": r.get("error_message") or "",
+            "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+        }
+        for r in rows
+    ])
+
+
+@app.route("/api/admin/smtp-test", methods=["POST"])
+@login_required
+@admin_required
+def admin_smtp_test():
+    data = request.get_json(silent=True) or {}
+    target_email = (data.get("recipient") or current_user.email or "").strip().lower()
+    if not is_valid_email(target_email):
+        return jsonify({"error": "Invalid recipient email address."}), 400
+    ok, err = send_test_email(target_email)
+    log_audit(current_user, "smtp_test", "email", target_email, "success" if ok else f"failed: {err}")
+    if ok:
+        return jsonify({"success": True, "message": f"Test email delivered to {target_email}."})
+    return jsonify({"error": f"SMTP Test Failed: {err}"}), 500
+
+
+@app.route("/api/admin/cache/clear", methods=["POST"])
+@login_required
+@admin_required
+def admin_clear_cache():
+    db_cache.clear()
+    log_audit(current_user, "cache_cleared", "system")
+    return jsonify({"success": True, "message": "Server cache cleared."})
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5001))
+    app.run(host="0.0.0.0", port=port, debug=os.getenv("FLASK_DEBUG", "false").lower() == "true")

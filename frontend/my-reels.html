@@ -1,250 +1,315 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>My Shared Projects — V Royals Studio</title>
-  <link rel="icon" type="image/png" href="assets/images/favicon.png" />
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="csrf-token" content="{{ csrf_token() }}"/>
+  <title>Client Vault — V Royals Studio</title>
+  <link rel="icon" type="image/png" href="assets/images/favicon.png"/>
 
-  <link rel="stylesheet" href="css/vroyals_theme.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,700&family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
+  <link rel="stylesheet" href="css/vroyals_theme.css"/>
   <script>
     (function() {
       try {
         const u = sessionStorage.getItem('vroyals_user');
-        if (u && JSON.parse(u).logged_in) {
-          document.documentElement.classList.add('user-logged-in');
-        }
+        if (u && JSON.parse(u).logged_in) document.documentElement.classList.add('user-logged-in');
       } catch(e) {}
     })();
   </script>
   <style>
-    .reels-hero { padding: 140px 5% 40px; }
-    .reels-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 1.5rem; margin-top: 3rem; }
-    .reel-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; transition: var(--transition); }
-    .reel-card:hover { border-color: var(--accent); transform: translateY(-5px); box-shadow: var(--shadow-glow); }
-    .drive-icon { font-size: 2rem; color: #34a853; }
-    .no-reels { text-align: center; padding: 100px 0; color: var(--muted); }
-    @keyframes bounce {
-      0%, 100% { transform: translateY(0); }
-      50% { transform: translateY(-15px); }
-    }
-    
-    /* Review Form Styling */
-    .review-toggle { background: none; border: none; color: var(--accent); font-size: 0.8rem; font-weight: 600; cursor: pointer; padding: 0; margin-top: 0.5rem; text-decoration: underline; }
-    .review-form-box { display: none; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+    .reels-hero { padding: 132px 0 36px; }
+    .reels-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 1.35rem; margin-top: 2rem; }
+    .reel-card { display: flex; flex-direction: column; gap: 0.9rem; }
+    .review-form-box { display: none; margin-top: 0.75rem; padding-top: 1rem; border-top: 1px solid var(--border); }
     .review-form-box.active { display: block; }
-    .star-rating { display: flex; gap: 0.25rem; margin-bottom: 0.75rem; }
-    .star-btn { background: none; border: none; font-size: 1.2rem; cursor: pointer; color: var(--muted); padding: 0; }
-    .star-btn.active { color: #f5c518; }
-    .rev-textarea { width: 100%; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.6rem; color: var(--text); font-size: 0.85rem; resize: none; min-height: 60px; margin-bottom: 0.5rem; }
+    .star-rating { display: flex; gap: 0.3rem; margin-bottom: 0.75rem; }
+    .star-btn { background: none; border: none; font-size: 1.25rem; cursor: pointer; color: var(--muted2); padding: 0; }
+    .star-btn.active { color: var(--accent); }
+    .orders-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow-x: auto; margin-top: 1.5rem; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.9rem; }
+    th, td { padding: 1rem 1.2rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); background: rgba(255,255,255,0.02); }
+    tr:last-child td { border-bottom: none; }
+    .vault-tab-panel { display: none; }
+    .vault-tab-panel.active { display: block; }
+    @media (max-width: 640px) { .reels-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
+
 <nav id="main-nav">
-  <a href="index.html" class="logo">V<em> Royals</em> Studio</a>
-  <ul class="nav-links">
-    <li><a href="index.html">Home</a></li>
-    <li><a href="services.html">Services</a></li>
-    <li><a href="youtube.html">YouTube</a></li>
-    <li><a href="projects.html">Store</a></li>
-    <li><a href="about.html">About</a></li>
-    <li class="nav-logged-out"><a href="login.html">Login</a></li>
-    <li class="nav-logged-in"><a href="my-reels.html" style="color:var(--accent); font-weight:600">Your Items</a></li>
-    <li class="nav-logged-in nav-profile">
-      <div style="display:flex; align-items:center; gap:0.6rem; background:rgba(255,255,255,0.05); padding:0.4rem 0.8rem; border-radius:30px; border:1px solid var(--border); margin-left:0.5rem">
-        <span class="user-avatar-placeholder">👤</span>
-        <span class="user-name-placeholder" style="font-size:0.8rem; font-weight:600">User</span>
-        <a href="/api/logout" onclick="event.preventDefault(); if (confirm('Are you sure you want to log out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Logout" style="display:flex; align-items:center; margin-left:0.4rem">
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted); transition:color 0.2s" onmouseover="this.style.color='var(--accent)'" onmouseout="this.style.color='var(--muted)'"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
-        </a>
-      </div>
-    </li>
-    <li><a href="contact.html" class="btn btn-primary btn-sm">Hire Me</a></li>
-  </ul>
-  <div class="hamburger" id="hamburger"><span></span><span></span><span></span></div>
+  <div class="nav-inner-wrap">
+    <a href="index.html" class="logo"><span class="logo-mark">V</span><span data-config="studio_name">V Royals Studio</span></a>
+    <ul class="nav-links">
+      <li><a href="index.html">Home</a></li><li><a href="services.html">Services</a></li>
+      <li><a href="youtube.html">YouTube</a></li><li><a href="projects.html">Store</a></li>
+      <li><a href="about.html">About</a></li>
+      <li class="nav-logged-out"><a href="login.html">Login</a></li>
+      <li class="nav-logged-in"><a href="my-reels.html" style="color:var(--accent);font-weight:600;">Your Items</a></li>
+      <li class="nav-logged-in nav-profile">
+        <div class="nav-profile-pill">
+          <span class="user-avatar-placeholder">U</span>
+          <span class="user-name-placeholder" style="font-size:0.8rem;font-weight:600;">User</span>
+          <a href="/api/logout" class="nav-logout-btn" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Sign out">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </a>
+        </div>
+      </li>
+      <li><a href="contact.html" class="btn btn-primary btn-sm">Hire Me</a></li>
+    </ul>
+    <div class="hamburger" id="hamburger"><span></span><span></span><span></span></div>
+  </div>
 </nav>
-<script>
-  (function() {
-    try {
-      const u = sessionStorage.getItem('vroyals_user');
-      if (u) {
-        const user = JSON.parse(u);
-        if (user.logged_in) {
-          const firstName = (user.full_name || 'User').split(' ')[0];
-          document.querySelectorAll('.user-name-placeholder').forEach(el => {
-            el.textContent = firstName;
-          });
-          document.querySelectorAll('.user-avatar-placeholder').forEach(el => {
-            if (user.avatar) {
-              el.innerHTML = `<img src="${user.avatar}" style="width:20px; height:20px; border-radius:50%; display:block">`;
-            }
-          });
-        }
-      }
-    } catch(e) {}
-  })();
-</script>
+
 <div class="mobile-drawer" id="mobile-drawer">
-  <a href="index.html">Home</a><a href="services.html">Services</a>
-  <a href="youtube.html">YouTube</a><a href="projects.html">Store</a><a href="about.html">About</a>
+  <a href="index.html">Home</a><a href="services.html">Services</a><a href="youtube.html">YouTube</a>
+  <a href="projects.html">Store</a><a href="about.html">About</a>
   <a href="login.html" class="nav-logged-out">Login</a>
-  <a href="my-reels.html" class="nav-logged-in" style="color:var(--accent); font-weight:600">Your Items</a>
-  <a href="/api/logout" class="nav-logged-in" onclick="event.preventDefault(); if (confirm('Are you sure you want to log out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted)">Logout 🚪</a>
-  <a href="contact.html" style="color:var(--accent)">Hire Me →</a>
+  <a href="my-reels.html" class="nav-logged-in" style="color:var(--accent);">Your Items</a>
+  <a href="/api/logout" class="nav-logged-in" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted);">Sign Out</a>
+  <a href="contact.html" style="color:var(--accent);">Hire Me →</a>
 </div>
 
 <div class="reels-hero">
-  <div class="section-label">Private Access</div>
-  <h1 class="reveal">My Shared<br><em style="font-style:normal;color:var(--accent)">Projects & Security Audits.</em></h1>
-  <p class="section-desc reveal">Exclusive code repositories, pentest audits, and deliverables shared directly with you. High-speed access enabled.</p>
+  <div class="container">
+    <div class="section-label reveal">Private Client Vault</div>
+    <h1 class="reveal">Your Unlocked<br><span class="text-accent">Assets &amp; Invoices.</span></h1>
+    <p class="section-desc reveal" style="margin-top:0.75rem;">Instant access to your purchased source repositories, setup documentation, and verified payment invoices.</p>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;margin-top:2rem;">
+      <div class="segmented-control">
+        <button type="button" class="seg-btn active" data-vtab="items">Unlocked Projects</button>
+        <button type="button" class="seg-btn" data-vtab="orders">Order Receipts</button>
+      </div>
+      <input type="text" id="vault-search" class="vr-input" placeholder="Filter your vault..." style="max-width:280px;border-radius:999px;padding:0.55rem 1rem;"/>
+    </div>
+  </div>
 </div>
 
-<section>
-  <div class="reels-grid" id="reels-grid">
-    <!-- Dynamic Reels -->
-    <div class="no-reels reveal" id="loading-msg">
-      <div style="font-size:3rem; margin-bottom:1rem; animation: bounce 1s infinite">👑</div>
-      <p style="font-family:'Space Mono'; letter-spacing:0.1em; color:var(--accent)">PREPARING YOUR VAULT...</p>
+<section style="padding-top:16px;min-height:50vh;">
+  <div class="container">
+    <div id="vault-panel-items" class="vault-tab-panel active">
+      <div class="reels-grid" id="reels-grid">
+        <div class="v-card skeleton-card" style="min-height:200px;"></div>
+        <div class="v-card skeleton-card" style="min-height:200px;"></div>
+      </div>
+    </div>
+
+    <div id="vault-panel-orders" class="vault-tab-panel">
+      <div class="orders-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Order ID</th>
+              <th>Total Paid</th>
+              <th>Status</th>
+              <th>Date</th>
+              <th>Invoice</th>
+            </tr>
+          </thead>
+          <tbody id="user-orders-tbody">
+            <tr><td colspan="6" style="text-align:center;color:var(--muted);">Loading order history...</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </section>
 
 <footer class="site-footer">
-  <div class="footer-bottom"><p>© 2025 V Royals Studio. <a href="terms.html">Terms</a> · <a href="privacy-policy.html">Privacy</a></p></div>
+  <div class="footer-inner">
+    <div class="footer-bottom">
+      <p>© <span id="footer-year">2026</span> <span data-config="footer_copyright">V Royals Studio. All rights reserved.</span></p>
+      <div style="display:flex;gap:1rem;font-size:0.85rem;"><a href="terms.html">Terms</a><a href="privacy-policy.html">Privacy</a></div>
+    </div>
+  </div>
 </footer>
 
 <script src="js/shared.js"></script>
 <script>
+  let myVaultItems = [];
+
   function convertToDirectDownload(url) {
-    if (!url) return url;
+    if (!url) return '#';
     url = url.trim();
-    
-    // Google Drive File Link direct download converter
     if (url.includes('drive.google.com')) {
-      const matchD = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-      if (matchD && matchD[1]) {
-        return `https://drive.google.com/uc?export=download&id=${matchD[1]}`;
-      }
-      const matchQuery = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-      if (matchQuery && matchQuery[1]) {
-        return `https://drive.google.com/uc?export=download&id=${matchQuery[1]}`;
-      }
+      const m1 = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      if (m1 && m1[1]) return `https://drive.google.com/uc?export=download&id=${m1[1]}`;
+      const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+      if (m2 && m2[1]) return `https://drive.google.com/uc?export=download&id=${m2[1]}`;
     }
-    
-    // GitHub Repository direct zip download converter
     if (url.includes('github.com')) {
-      let cleanUrl = url.replace(/\/$/, '').replace(/\.git$/, '');
-      const match = cleanUrl.match(/github\.com\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)$/);
-      if (match) {
-        return `${cleanUrl}/archive/refs/heads/main.zip`;
+      const clean = url.replace(/\/$/, '').replace(/\.git$/, '');
+      if (/github\.com\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/.test(clean)) {
+        return `${clean}/archive/refs/heads/main.zip`;
       }
     }
-    
     return url;
   }
 
   async function loadMyReels() {
     const grid = document.getElementById('reels-grid');
+    if (grid && window.VRoyals && window.VRoyals.renderMascotLoader) {
+      grid.innerHTML = '<div class="v-card" style="grid-column:1/-1;" id="vault-doll-slot"></div>';
+      window.VRoyals.renderMascotLoader(document.getElementById('vault-doll-slot'), 'Preparing Your Client Vault...', 'Fetching your encrypted repositories & guides');
+    }
     try {
-      const response = await fetch('/api/user/reels');
-      const reels = await response.json();
-      
-      if (reels && reels.length > 0) {
-        grid.innerHTML = '';
-        reels.forEach(r => {
-          const downloadLink = convertToDirectDownload(r.drive_link);
-          const isGithub = r.drive_link.includes('github.com');
-          const badgeText = isGithub ? 'GITHUB REPO' : 'DRIVE ACCESS';
-          const iconText = isGithub ? '💻' : '📁';
-          
-          const card = document.createElement('div');
-          card.className = 'reel-card reveal';
-          card.innerHTML = `
-            <div style="display:flex; justify-content:space-between; align-items:center">
-              <div class="drive-icon">${iconText}</div>
-              <span class="badge badge-gold">${badgeText}</span>
-            </div>
-            <h3>${r.title}</h3>
-            <p style="font-size:0.85rem; color:var(--muted)">Assigned on ${new Date(r.created_at).toLocaleDateString()}</p>
-            <div style="display:flex; gap:0.5rem; align-items:center; margin-top:1rem; flex-wrap:wrap;">
-              <a href="${downloadLink}" download target="_blank" class="btn btn-primary btn-sm" style="flex:1; min-width:120px; text-align:center">Download Project</a>
-              ${r.guide_link ? `<a href="${r.guide_link}" target="_blank" class="btn btn-ghost btn-sm" style="flex:1; min-width:100px; text-align:center; border-color:var(--accent2); color:var(--accent2)">📖 Guide</a>` : ''}
-              <button class="btn btn-ghost btn-sm review-trigger" style="min-width:70px" onclick="toggleReviewForm(this)">⭐ Review</button>
-            </div>
-            
-            <div class="review-form-box">
-              <div class="star-rating">
-                <button class="star-btn active" onclick="setRating(this, 1)">★</button>
-                <button class="star-btn active" onclick="setRating(this, 2)">★</button>
-                <button class="star-btn active" onclick="setRating(this, 3)">★</button>
-                <button class="star-btn active" onclick="setRating(this, 4)">★</button>
-                <button class="star-btn active" onclick="setRating(this, 5)">★</button>
-              </div>
-              <textarea class="rev-textarea" placeholder="Tell us what you think about this project..."></textarea>
-              <button class="btn btn-primary btn-sm" style="width:100%" onclick="submitReelReview(this, '${r.title}')">Submit Review</button>
-            </div>
-          `;
-          grid.appendChild(card);
-        });
-        setTimeout(() => {
-          grid.querySelectorAll('.reveal').forEach(el => el.classList.add('visible'));
-        }, 100);
-      } else {
-        grid.innerHTML = '<div class="no-reels reveal"><p>No projects or audits have been shared with your account yet.</p></div>';
-      }
+      const resp = await fetch('/api/user/reels');
+      if (resp.status === 401) { window.location.href = '/login?redirect=/my-reels.html'; return; }
+      myVaultItems = await resp.json();
+      renderVaultItems(myVaultItems);
     } catch (e) {
-      grid.innerHTML = '<div class="no-reels reveal"><p>Failed to load projects. Please try again later.</p></div>';
+      grid.innerHTML = '<div class="v-card" style="grid-column:1/-1;text-align:center;padding:3rem;color:var(--muted);">Unable to load vault items right now.</div>';
     }
   }
 
-  function toggleReviewForm(btn) {
-    const box = btn.closest('.reel-card').querySelector('.review-form-box');
-    box.classList.toggle('active');
-  }
+  function renderVaultItems(items) {
+    const grid = document.getElementById('reels-grid');
+    grid.innerHTML = '';
+    const esc = window.VRoyals.escapeHtml;
+    const safe = window.VRoyals.safeUrl;
 
-  function setRating(btn, rating) {
-    const parent = btn.parentElement;
-    const stars = parent.querySelectorAll('.star-btn');
-    stars.forEach((s, idx) => {
-      if (idx < rating) s.classList.add('active');
-      else s.classList.remove('active');
-    });
-    parent.dataset.rating = rating;
-  }
+    if (!Array.isArray(items) || items.length === 0) {
+      grid.innerHTML = `
+        <div class="v-card" style="grid-column:1/-1;text-align:center;padding:3.5rem;">
+          <h3 style="margin-bottom:0.5rem;">Your Vault is Empty</h3>
+          <p style="margin-bottom:1.5rem;">Explore our Project Store to unlock production source code and security toolkits.</p>
+          <a href="projects.html" class="btn btn-primary btn-sm">Browse Digital Store →</a>
+        </div>`;
+      return;
+    }
 
-  async function submitReelReview(btn, itemName) {
-    const card = btn.closest('.reel-card');
-    const ratingBox = card.querySelector('.star-rating');
-    const rating = ratingBox.dataset.rating || 5;
-    const comment = card.querySelector('.rev-textarea').value.trim();
+    items.forEach(r => {
+      const downloadLink = safe(convertToDirectDownload(r.drive_link));
+      const isGithub = (r.drive_link || '').includes('github.com');
+      const card = document.createElement('div');
+      card.className = 'v-card reel-card reveal visible';
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="badge ${isGithub ? 'badge-gold' : 'badge-green'}">${isGithub ? 'GITHUB REPO' : 'CLOUD VAULT'}</span>
+          <span class="mono" style="font-size:0.75rem;color:var(--muted);">${r.created_at ? new Date(r.created_at).toLocaleDateString() : ''}</span>
+        </div>
+        <h3>${esc(r.title)}</h3>
+        <div style="display:flex;gap:0.55rem;align-items:center;margin-top:auto;flex-wrap:wrap;">
+          <a href="${esc(downloadLink)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="flex:1;">Download</a>
+          ${r.guide_link && safe(r.guide_link, '') ? `<a href="${esc(safe(r.guide_link))}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">Guide ↗</a>` : ''}
+          <button type="button" class="btn btn-ghost btn-sm rev-toggle-btn">★ Review</button>
+        </div>
+        <div class="review-form-box">
+          <div class="star-rating" data-rating="5">
+            ${[1,2,3,4,5].map(n => `<button type="button" class="star-btn active" data-val="${n}">★</button>`).join('')}
+          </div>
+          <textarea class="vr-input rev-textarea" rows="2" placeholder="Share your experience with this project..." style="margin-bottom:0.65rem;"></textarea>
+          <button type="button" class="btn btn-primary btn-sm submit-rev-btn" style="width:100%;">Submit Verified Review</button>
+        </div>`;
 
-    if (!comment) { alert("Please enter a comment!"); return; }
-
-    btn.disabled = true;
-    btn.textContent = 'Sending...';
-
-    try {
-      const resp = await fetch('/api/reviews/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ item_name: itemName, rating: parseInt(rating), comment: comment })
+      // Safe event listeners (avoids inline string escaping bugs)
+      card.querySelector('.rev-toggle-btn').addEventListener('click', () => {
+        card.querySelector('.review-form-box').classList.toggle('active');
       });
-      const res = await resp.json();
-      if (res.success) {
-        card.querySelector('.review-form-box').innerHTML = '<p style="color:#22c55e; font-size:0.85rem; text-align:center">✅ Review submitted!</p>';
-        setTimeout(() => card.querySelector('.review-form-box').classList.remove('active'), 3000);
-      } else {
-        alert("Error: " + res.error);
-        btn.disabled = false;
-        btn.textContent = 'Submit Review';
-      }
-    } catch (e) {
-      alert("Submission failed.");
-      btn.disabled = false;
-      btn.textContent = 'Submit Review';
-    }
+      const starsWrap = card.querySelector('.star-rating');
+      starsWrap.querySelectorAll('.star-btn').forEach(sb => {
+        sb.addEventListener('click', () => {
+          const val = Number(sb.dataset.val);
+          starsWrap.dataset.rating = String(val);
+          starsWrap.querySelectorAll('.star-btn').forEach((s, i) => s.classList.toggle('active', i < val));
+        });
+      });
+      const subBtn = card.querySelector('.submit-rev-btn');
+      subBtn.addEventListener('click', async () => {
+        const comment = card.querySelector('.rev-textarea').value.trim();
+        const rating = Number(starsWrap.dataset.rating || 5);
+        if (!comment) { window.VRoyals.showToast('Please write a brief review first.', 'error'); return; }
+        subBtn.disabled = true;
+        subBtn.textContent = 'Submitting...';
+        try {
+          const res = await fetch('/api/reviews/submit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ item_name: window.VRoyals.decodeEntities(r.title), rating, comment })
+          });
+          const data = await res.json();
+          if (res.ok && data.success) {
+            card.querySelector('.review-form-box').innerHTML = '<p style="color:var(--green);font-size:0.86rem;text-align:center;">✓ Thank you! Review published.</p>';
+            window.VRoyals.showToast('Review submitted!', 'success');
+          } else {
+            window.VRoyals.showToast(data.error || 'Submission failed', 'error');
+            subBtn.disabled = false;
+            subBtn.textContent = 'Submit Verified Review';
+          }
+        } catch (err) {
+          subBtn.disabled = false;
+          subBtn.textContent = 'Submit Verified Review';
+        }
+      });
+
+      grid.appendChild(card);
+    });
   }
 
-  window.addEventListener('DOMContentLoaded', loadMyReels);
+  async function loadMyOrders() {
+    const tbody = document.getElementById('user-orders-tbody');
+    try {
+      const resp = await fetch('/api/user/orders');
+      const orders = await resp.json();
+      const esc = window.VRoyals.escapeHtml;
+      if (!Array.isArray(orders) || !orders.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No completed orders found yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = '';
+      orders.forEach(o => {
+        const tr = document.createElement('tr');
+        const cur = o.currency === 'INR' ? '₹' : (o.currency || '₹');
+        const stBadge = o.status === 'refunded' ? 'badge-red' : 'badge-green';
+        tr.innerHTML = `
+          <td style="font-weight:600;">${esc(o.product_title || 'Digital Asset')}</td>
+          <td class="mono" style="font-size:0.8rem;color:var(--muted);">${esc(o.razorpay_order_id || 'ORD-' + o.id)}</td>
+          <td class="mono text-accent" style="font-weight:700;">${esc(cur)}${Number(o.amount || 0).toFixed(2)}</td>
+          <td><span class="badge ${stBadge}">${esc((o.status || '').toUpperCase())}</span></td>
+          <td class="mono" style="font-size:0.8rem;">${o.created_at ? new Date(o.created_at).toLocaleDateString() : '-'}</td>
+          <td><button type="button" class="btn btn-ghost btn-sm resend-inv-btn">Email Invoice</button></td>`;
+        tr.querySelector('.resend-inv-btn').addEventListener('click', async btnEv => {
+          const btn = btnEv.currentTarget;
+          btn.disabled = true;
+          btn.textContent = 'Sending...';
+          try {
+            const r = await fetch(`/api/user/orders/${o.id}/resend-invoice`, { method: 'POST' });
+            const d = await r.json();
+            if (r.ok && d.success) window.VRoyals.showToast('Invoice emailed to your inbox!', 'success');
+            else window.VRoyals.showToast(d.error || 'Could not send email', 'error');
+          } catch (e) {}
+          btn.disabled = false;
+          btn.textContent = 'Email Invoice';
+        });
+        tbody.appendChild(tr);
+      });
+    } catch (e) {}
+  }
+
+  document.querySelectorAll('[data-vtab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-vtab]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('.vault-tab-panel').forEach(p => p.classList.remove('active'));
+      document.getElementById(`vault-panel-${btn.dataset.vtab}`).classList.add('active');
+    });
+  });
+
+  document.getElementById('vault-search').addEventListener('input', e => {
+    const q = e.target.value.toLowerCase().trim();
+    const filtered = myVaultItems.filter(r => (r.title || '').toLowerCase().includes(q));
+    renderVaultItems(filtered);
+  });
+
+  window.addEventListener('DOMContentLoaded', () => {
+    loadMyReels();
+    loadMyOrders();
+  });
 </script>
 </body>
 </html>

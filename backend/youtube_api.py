@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
 class YouTubeStats:
     def __init__(self, channel_id=None):
         self.channel_id = channel_id or os.getenv("YOUTUBE_CHANNEL_ID", "UCPUS-XlXHCF4PntvyV-WVKg")
@@ -11,18 +12,18 @@ class YouTubeStats:
         self.base_url = "https://www.googleapis.com/youtube/v3/channels"
 
     def fetch_stats(self):
-        """Fetches subscriber count and total view count for the channel."""
+        """Fetch subscriber count, view count, and video count for the channel."""
         if not self.api_key:
-            return {"error": "API Key missing. Add YOUTUBE_API_KEY to your .env file."}
+            return {"error": "API Key missing. Add YOUTUBE_API_KEY to your environment."}
 
         params = {
             "part": "statistics",
             "id": self.channel_id,
-            "key": self.api_key
+            "key": self.api_key,
         }
 
         try:
-            response = requests.get(self.base_url, params=params)
+            response = requests.get(self.base_url, params=params, timeout=8)
             response.raise_for_status()
             data = response.json()
 
@@ -31,14 +32,14 @@ class YouTubeStats:
                 return {
                     "subscribers": stats.get("subscriberCount", "0"),
                     "views": stats.get("viewCount", "0"),
-                    "videos": stats.get("videoCount", "0")
+                    "videos": stats.get("videoCount", "0"),
                 }
             return {"error": "Channel not found."}
         except Exception as e:
             return {"error": str(e)}
 
     def fetch_recent_videos(self, count=6, page_token=None):
-        """Fetches the most recent videos from the channel with pagination support."""
+        """Fetch recent videos from the channel with pagination support."""
         if not self.api_key:
             return {"error": "API Key missing."}
 
@@ -49,34 +50,36 @@ class YouTubeStats:
             "maxResults": count,
             "order": "date",
             "type": "video",
-            "key": self.api_key
+            "key": self.api_key,
         }
         if page_token:
             params["pageToken"] = page_token
 
         try:
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=8)
             response.raise_for_status()
             data = response.json()
 
             videos = []
             for item in data.get("items", []):
                 snippet = item["snippet"]
+                thumbs = snippet.get("thumbnails", {})
+                thumb_url = (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url", "")
                 videos.append({
                     "id": item["id"]["videoId"],
                     "title": snippet["title"],
-                    "thumbnail": snippet["thumbnails"]["high"]["url"],
-                    "published": snippet["publishedAt"]
+                    "thumbnail": thumb_url,
+                    "published": snippet["publishedAt"],
                 })
             return {
                 "videos": videos,
-                "nextPageToken": data.get("nextPageToken")
+                "nextPageToken": data.get("nextPageToken"),
             }
         except Exception as e:
             return {"error": str(e)}
 
     def search_videos(self, query, count=6):
-        """Searches for videos within the channel."""
+        """Search for videos within the channel."""
         if not self.api_key:
             return {"error": "API Key missing."}
 
@@ -88,45 +91,37 @@ class YouTubeStats:
             "maxResults": count,
             "order": "relevance",
             "type": "video",
-            "key": self.api_key
+            "key": self.api_key,
         }
 
         try:
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=8)
             response.raise_for_status()
             data = response.json()
 
             videos = []
             for item in data.get("items", []):
                 snippet = item["snippet"]
+                thumbs = snippet.get("thumbnails", {})
+                thumb_url = (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url", "")
                 videos.append({
                     "id": item["id"]["videoId"],
                     "title": snippet["title"],
-                    "thumbnail": snippet["thumbnails"]["high"]["url"],
-                    "published": snippet["publishedAt"]
+                    "thumbnail": thumb_url,
+                    "published": snippet["publishedAt"],
                 })
             return videos
         except Exception as e:
             return {"error": str(e)}
 
     def format_number(self, num_str):
-        """Converts raw numbers to a readable format (e.g., 1190 -> 1.19K)."""
+        """Convert raw numbers into compact format (e.g., 1190 -> 1.19K)."""
         try:
             num = int(num_str)
             if num >= 1000000:
-                return f"{num/1000000:.2f}M"
+                return f"{num / 1000000:.2f}M"
             if num >= 1000:
-                return f"{num/1000:.2f}K"
+                return f"{num / 1000:.2f}K"
             return str(num)
-        except:
+        except Exception:
             return num_str
-
-if __name__ == "__main__":
-    # Quick test
-    yt = YouTubeStats()
-    data = yt.fetch_stats()
-    if "error" in data:
-        print(f"Error: {data['error']}")
-    else:
-        print(f"Subscribers: {yt.format_number(data['subscribers'])}")
-        print(f"Total Views: {yt.format_number(data['views'])}")

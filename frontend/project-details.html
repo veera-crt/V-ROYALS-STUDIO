@@ -3,194 +3,171 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="csrf-token" content="{{ csrf_token() }}"/>
   <title id="page-title">Project Details — V Royals Studio</title>
   <link rel="icon" type="image/png" href="assets/images/favicon.png"/>
   <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 
-  <link rel="preconnect" href="https://fonts.googleapis.com"/><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,400;1,700&family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:ital,wght@0,300;0,400;0,500;0,600;1,400&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,700&family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
   <link rel="stylesheet" href="css/vroyals_theme.css"/>
-
   <script>
     (function() {
       try {
         const u = sessionStorage.getItem('vroyals_user');
-        if (u && JSON.parse(u).logged_in) {
-          document.documentElement.classList.add('user-logged-in');
-        }
+        if (u && JSON.parse(u).logged_in) document.documentElement.classList.add('user-logged-in');
       } catch(e) {}
     })();
   </script>
   <style>
-    .details-layout { display: grid; grid-template-columns: 1fr 380px; gap: 4rem; align-items: start; margin-top: 3rem; }
-    .d-media { border-radius: var(--radius-lg); overflow: hidden; aspect-ratio: 16/9; border: 1px solid var(--border); margin-bottom: 2.5rem; background: var(--surface2); }
+    .details-layout { display: grid; grid-template-columns: 1.15fr 390px; gap: 3.5rem; align-items: start; margin-top: 2rem; }
+    .d-media { border-radius: var(--radius-lg); overflow: hidden; aspect-ratio: 16/9; border: 1px solid var(--border-hi); margin-bottom: 2rem; background: var(--surface2); box-shadow: var(--shadow-elevated); }
     .d-media img { width: 100%; height: 100%; object-fit: cover; }
-    .feature-list { list-style: none; display: flex; flex-direction: column; gap: 0.9rem; margin: 2rem 0; }
-    .feature-list li { display: flex; align-items: flex-start; gap: 0.85rem; color: var(--muted); font-size: 0.925rem; }
-    .feature-list li .fi { color: var(--accent); flex-shrink: 0; font-size: 0.9rem; margin-top: 0.15rem; }
-    .tech-tags { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 1rem; }
-    .buy-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 2rem; position: sticky; top: 100px; }
-    .buy-price { font-family: var(--font-mono); font-size: 2.5rem; font-weight: 700; display: block; margin-bottom: 1.5rem; color: var(--text); }
-    .buy-includes { list-style: none; font-size: 0.85rem; color: var(--muted); display: flex; flex-direction: column; gap: 0.6rem; margin-top: 1.5rem; }
-    .buy-includes li::before { content: '✓ '; color: var(--accent); }
-    .divider { height: 1px; background: var(--border); margin: 1.5rem 0; }
-    .guarantee { font-size: 0.75rem; color: var(--muted); text-align: center; margin-top: 1rem; }
-    
-    #details-content {
-      opacity: 0;
-      transition: opacity 0.5s ease-in-out;
+    .feature-list { list-style: none; display: flex; flex-direction: column; gap: 0.8rem; margin: 1.25rem 0; }
+    .feature-list li { display: flex; align-items: flex-start; gap: 0.75rem; color: var(--muted); font-size: 0.94rem; }
+    .feature-list li .fi { color: var(--accent); flex-shrink: 0; font-weight: 700; }
+    .tech-tags { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 1rem; }
+    .buy-box {
+      background: linear-gradient(180deg, rgba(20, 20, 32, 0.85) 0%, rgba(13, 13, 20, 0.98) 100%);
+      border: 1px solid var(--border-hi);
+      border-radius: var(--radius-lg);
+      padding: 2rem;
+      position: sticky;
+      top: 94px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow-elevated);
     }
-    #details-content.loaded {
-      opacity: 1;
-    }
-    
-    @media (max-width: 900px) { .details-layout { grid-template-columns: 1fr; } .buy-box { position: static; } }
+    .buy-price { font-family: var(--font-heading); font-size: 2.4rem; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+    .buy-includes { list-style: none; font-size: 0.85rem; color: var(--muted); display: flex; flex-direction: column; gap: 0.55rem; margin-top: 1.25rem; }
+    .buy-includes li::before { content: '✓ '; color: var(--accent); font-weight: 700; }
+    .coupon-row { display: flex; gap: 0.5rem; margin-bottom: 1.25rem; }
+    .coupon-row input { flex: 1; padding: 0.6rem 0.85rem; font-size: 0.85rem; text-transform: uppercase; font-family: var(--font-mono); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (max-width: 960px) { .details-layout { grid-template-columns: 1fr; gap: 2.5rem; } .buy-box { position: static; } }
   </style>
 </head>
 <body>
+
 <nav id="main-nav">
-  <a href="index.html" class="logo">V<em> Royals</em> Studio</a>
-  <ul class="nav-links">
-    <li><a href="index.html">Home</a></li><li><a href="services.html">Services</a></li>
-    <li><a href="youtube.html">YouTube</a></li>
-    <li><a href="projects.html">Store</a></li><li><a href="about.html">About</a></li>
-    <li class="nav-logged-out"><a href="login.html">Login</a></li>
-    <li class="nav-logged-in"><a href="my-reels.html" style="color:var(--accent); font-weight:600">Your Items</a></li>
-    <li class="nav-logged-in nav-profile">
-      <div style="display:flex; align-items:center; gap:0.6rem; background:rgba(255,255,255,0.05); padding:0.4rem 0.8rem; border-radius:30px; border:1px solid var(--border); margin-left:0.5rem">
-        <span class="user-avatar-placeholder">👤</span>
-        <span class="user-name-placeholder" style="font-size:0.8rem; font-weight:600">User</span>
-        <a href="/api/logout" onclick="event.preventDefault(); if (confirm('Are you sure you want to log out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Logout" style="display:flex; align-items:center; margin-left:0.4rem">
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted); transition:color 0.2s" onmouseover="this.style.color='var(--accent)'" onmouseout="this.style.color='var(--muted)'"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
-        </a>
-      </div>
-    </li>
-    <li><a href="contact.html" class="btn btn-primary btn-sm">Hire Me</a></li>
-  </ul>
-  <div class="hamburger" id="hamburger"><span></span><span></span><span></span></div>
+  <div class="nav-inner-wrap">
+    <a href="index.html" class="logo"><span class="logo-mark">V</span><span data-config="studio_name">V Royals Studio</span></a>
+    <ul class="nav-links">
+      <li><a href="index.html">Home</a></li><li><a href="services.html">Services</a></li>
+      <li><a href="youtube.html">YouTube</a></li><li><a href="projects.html">Store</a></li>
+      <li><a href="about.html">About</a></li>
+      <li class="nav-logged-out"><a href="login.html">Login</a></li>
+      <li class="nav-logged-in"><a href="my-reels.html" style="color:var(--accent);font-weight:600;">Your Items</a></li>
+      <li class="nav-logged-in nav-profile">
+        <div class="nav-profile-pill">
+          <span class="user-avatar-placeholder">U</span>
+          <span class="user-name-placeholder" style="font-size:0.8rem;font-weight:600;">User</span>
+          <a href="/api/logout" class="nav-logout-btn" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Sign out">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </a>
+        </div>
+      </li>
+      <li><a href="contact.html" class="btn btn-primary btn-sm">Hire Me</a></li>
+    </ul>
+    <div class="hamburger" id="hamburger"><span></span><span></span><span></span></div>
+  </div>
 </nav>
-<script>
-  (function() {
-    try {
-      const u = sessionStorage.getItem('vroyals_user');
-      if (u) {
-        const user = JSON.parse(u);
-        if (user.logged_in) {
-          const firstName = (user.full_name || 'User').split(' ')[0];
-          document.querySelectorAll('.user-name-placeholder').forEach(el => {
-            el.textContent = firstName;
-          });
-          document.querySelectorAll('.user-avatar-placeholder').forEach(el => {
-            if (user.avatar) {
-              el.innerHTML = `<img src="${user.avatar}" style="width:20px; height:20px; border-radius:50%; display:block">`;
-            }
-          });
-        }
-      }
-    } catch(e) {}
-  })();
-</script>
+
 <div class="mobile-drawer" id="mobile-drawer">
-  <a href="index.html">Home</a><a href="services.html">Services</a>
-  <a href="youtube.html">YouTube</a><a href="projects.html">Store</a><a href="about.html">About</a>
+  <a href="index.html">Home</a><a href="services.html">Services</a><a href="youtube.html">YouTube</a>
+  <a href="projects.html">Store</a><a href="about.html">About</a>
   <a href="login.html" class="nav-logged-out">Login</a>
-  <a href="my-reels.html" class="nav-logged-in" style="color:var(--accent); font-weight:600">Your Items</a>
-  <a href="/api/logout" class="nav-logged-in" onclick="event.preventDefault(); if (confirm('Are you sure you want to log out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted)">Logout 🚪</a>
-  <a href="contact.html" style="color:var(--accent)">Hire Me →</a>
-  <p class="mobile-drawer-footer">V Royals Studio © 2025</p>
+  <a href="my-reels.html" class="nav-logged-in" style="color:var(--accent);">Your Items</a>
+  <a href="/api/logout" class="nav-logged-in" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted);">Sign Out</a>
+  <a href="contact.html" style="color:var(--accent);">Hire Me →</a>
 </div>
 
-<section style="min-height: 80vh;">
-  <a href="projects.html" style="display:inline-flex;align-items:center;gap:0.5rem;color:var(--muted);font-size:0.875rem;margin-bottom:2rem">← Back to Store</a>
-  
-  <div id="details-content" style="display: none;">
-    <div class="section-label" id="product-category">Digital Asset</div>
-    <h1 class="reveal" id="product-title">Loading...</h1>
+<section style="padding-top:116px;min-height:80vh;">
+  <div class="container">
+    <a href="projects.html" style="display:inline-flex;align-items:center;gap:0.45rem;color:var(--muted);font-size:0.88rem;margin-bottom:1.5rem;">← Back to Store</a>
 
-    <div class="details-layout">
-      <div>
-        <div class="d-media reveal">
-          <img id="product-thumbnail" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Product Thumbnail" />
-        </div>
-        
-        <div class="reveal" style="margin-bottom:2.5rem">
-          <h2 style="font-size:2rem">Description</h2>
-          <p id="product-desc" style="color: var(--muted); font-size: 1.05rem; line-height: 1.8; white-space: pre-line;"></p>
+    <div id="details-content" style="display:none;">
+      <div class="section-label" id="product-category">Digital Asset</div>
+      <h1 id="product-title" style="font-size:clamp(2rem,4.5vw,3.4rem);">Loading...</h1>
+
+      <div class="details-layout">
+        <div>
+          <div class="d-media">
+            <img id="product-thumbnail" src="assets/images/work_saas.png" alt="Product Thumbnail"/>
+          </div>
+
+          <div class="v-card" style="margin-bottom:1.5rem;">
+            <h3 style="margin-bottom:0.85rem;">Overview &amp; Architecture</h3>
+            <p id="product-desc" style="color:var(--muted);font-size:1rem;line-height:1.75;white-space:pre-line;"></p>
+          </div>
+
+          <div class="v-card" style="margin-bottom:1.5rem;">
+            <h3 style="margin-bottom:0.85rem;">Included Deliverables</h3>
+            <ul class="feature-list">
+              <li><span class="fi">✓</span>Complete clean, structured source code package</li>
+              <li><span class="fi">✓</span>Step-by-step installation &amp; environment setup guide</li>
+              <li><span class="fi">✓</span>Lifetime vault access &amp; security patch updates</li>
+              <li><span class="fi">✓</span>Official itemized invoice sent straight to your inbox</li>
+              <li><span class="fi">✓</span>Commercial &amp; personal project license</li>
+            </ul>
+          </div>
+
+          <div class="v-card">
+            <h3>Technology Stack</h3>
+            <div class="tech-tags" id="product-tech-tags"></div>
+          </div>
         </div>
 
-        <div class="reveal">
-          <h2 style="font-size:2rem">Included Deliverables</h2>
-          <ul class="feature-list">
-            <li><span class="fi">★</span>Complete Clean Commented Source Code</li>
-            <li><span class="fi">★</span>Detailed setup guide with installation steps</li>
-            <li><span class="fi">★</span>Lifetime access & future code updates</li>
-            <li><span class="fi">★</span>Direct developer chat support & community channels</li>
-            <li><span class="fi">★</span>Commercial use licence permitted</li>
+        <aside class="buy-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.85rem;">
+            <span class="badge badge-gold">Instant Vault Access</span>
+            <span class="mono" style="font-size:0.75rem;color:var(--muted);" id="product-version">v1.0</span>
+          </div>
+
+          <div style="display:flex;align-items:baseline;gap:0.75rem;margin-bottom:1.25rem;">
+            <span class="buy-price" id="product-price">₹0</span>
+            <span id="product-original-price" style="text-decoration:line-through;font-size:0.95rem;color:var(--muted);display:none;">₹0</span>
+          </div>
+
+          <div id="coupon-box">
+            <div class="coupon-row">
+              <input type="text" id="coupon-input" class="vr-input" placeholder="PROMO CODE"/>
+              <button type="button" class="btn btn-ghost btn-sm" id="apply-coupon-btn">Apply</button>
+            </div>
+            <div id="coupon-msg" style="font-size:0.8rem;margin-top:-0.75rem;margin-bottom:1rem;display:none;"></div>
+          </div>
+
+          <div style="font-size:0.86rem;color:var(--muted);margin-bottom:1.35rem;display:flex;flex-direction:column;gap:0.45rem;background:var(--surface2);padding:1rem;border-radius:12px;border:1px solid var(--border);">
+            <div style="display:flex;justify-content:space-between;"><span>Base Price</span><span class="mono" id="breakdown-base">₹0.00</span></div>
+            <div id="breakdown-disc-row" style="display:none;justify-content:space-between;color:var(--green);"><span>Promo Discount</span><span class="mono" id="breakdown-disc">-₹0.00</span></div>
+            <div style="display:flex;justify-content:space-between;"><span>Tax (<span id="breakdown-tax-pct">12</span>%)</span><span class="mono" id="breakdown-tax">₹0.00</span></div>
+            <div class="divider" style="margin:0.3rem 0;"></div>
+            <div style="display:flex;justify-content:space-between;font-weight:700;color:var(--text);"><span>Total Payable</span><span class="mono" id="breakdown-total">₹0.00</span></div>
+          </div>
+
+          <a id="buy-btn" href="#" class="btn btn-primary" style="width:100%;margin-bottom:0.75rem;">Unlock Instant Access</a>
+          <a id="demo-btn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost" style="width:100%;margin-bottom:0.75rem;display:none;">Live Preview ↗</a>
+          <a id="ask-btn" href="#" class="btn btn-ghost" style="width:100%;">Ask a Question</a>
+
+          <p class="guarantee" id="buy-guarantee" style="font-size:0.76rem;color:var(--muted);text-align:center;margin-top:0.9rem;">Secured by Razorpay · Instant Vault Unlock</p>
+          <div class="divider" style="margin:1.25rem 0;"></div>
+          <ul class="buy-includes">
+            <li>Full source code download</li>
+            <li>Setup &amp; deployment guide</li>
+            <li>Automated email invoice</li>
+            <li>Direct support access</li>
           </ul>
-        </div>
-        
-        <div class="reveal" style="margin-top:2.5rem">
-          <h2 style="font-size:2rem">Tech Stack</h2>
-          <div class="tech-tags" id="product-tech-tags">
-            <!-- Populated by JS -->
-          </div>
-        </div>
+        </aside>
       </div>
-
-      <aside class="buy-box reveal">
-        <span class="badge badge-gold" style="margin-bottom:1rem">Vault Access</span>
-        <div class="price-display" style="margin-bottom: 1rem;">
-          <span class="buy-price" id="product-price">₹0</span>
-          <span id="product-original-price" style="text-decoration:line-through; font-size:0.9rem; color:var(--muted); display:none">₹0</span>
-        </div>
-        
-        <!-- Price details breakdown (12% tax) -->
-        <div id="price-breakdown" style="font-size: 0.85rem; color: var(--muted); margin-bottom: 1.5rem; display: flex; flex-direction: column; gap: 0.4rem; background: var(--surface2); padding: 1rem; border-radius: 8px; border: 1px solid var(--border);">
-          <div style="display: flex; justify-content: space-between;">
-            <span>Base Price:</span>
-            <span id="breakdown-base">₹0</span>
-          </div>
-          <div style="display: flex; justify-content: space-between;">
-            <span>Tax (12%):</span>
-            <span id="breakdown-tax">₹0</span>
-          </div>
-          <div style="height: 1px; background: var(--border); margin: 0.2rem 0;"></div>
-          <div style="display: flex; justify-content: space-between; font-weight: bold; color: var(--text);">
-            <span>Total Price:</span>
-            <span id="breakdown-total">₹0</span>
-          </div>
-        </div>
-        
-        <a id="buy-btn" href="#" class="btn btn-primary" style="width:100%;justify-content:center;margin-bottom:0.75rem">Get Access Now 🔒</a>
-        <a id="ask-btn" href="#" class="btn btn-ghost" style="width:100%;justify-content:center">Ask a Question</a>
-        <p class="guarantee">Instant delivery · 100% secure · Support included</p>
-        <div class="divider"></div>
-        <ul class="buy-includes">
-          <li>Full commented source code</li>
-          <li>Step-by-step setup guide</li>
-          <li>Lifetime updates</li>
-          <li>Support via Email</li>
-        </ul>
-      </aside>
     </div>
-  </div>
 
-  <div id="loading-spinner" style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 50vh; text-align: center; padding: 4rem 2rem;">
-    <div style="display:inline-block; width:50px; height:50px; border:3px solid var(--border); border-top-color:var(--accent); border-radius:50%; animation:spin 1s linear infinite;"></div>
-    <p style="margin-top:1.5rem; color:var(--muted)">Fetching project details...</p>
+    <div id="loading-spinner" style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:45vh;text-align:center;"></div>
   </div>
 </section>
 
-<style>
-  @keyframes spin { to { transform: rotate(360deg); } }
-</style>
-
 <footer class="site-footer">
-  <div class="footer-top">
-    <div class="footer-brand"><a href="index.html" class="logo">V<em> Royals</em> Studio</a><p>Premium digital development and cybersecurity services.</p></div>
-    <div class="footer-links"><h5>Pages</h5><ul><li><a href="services.html">Services</a></li><li><a href="projects.html">Store</a></li><li><a href="contact.html">Contact</a></li></ul></div>
+  <div class="footer-inner">
+    <div class="footer-bottom"><p>© <span id="footer-year">2026</span> <span data-config="footer_copyright">V Royals Studio. All rights reserved.</span></p></div>
   </div>
-  <div class="footer-bottom"><p>© <span id="footer-year">2026</span> V Royals Studio.</p></div>
 </footer>
 
 <script src="js/shared.js"></script>
@@ -198,309 +175,257 @@
   function convertToDirectDownload(url) {
     if (!url) return url;
     url = url.trim();
-    
-    // Google Drive File Link direct download converter
     if (url.includes('drive.google.com')) {
-      const matchD = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-      if (matchD && matchD[1]) {
-        return `https://drive.google.com/uc?export=download&id=${matchD[1]}`;
-      }
-      const matchQuery = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-      if (matchQuery && matchQuery[1]) {
-        return `https://drive.google.com/uc?export=download&id=${matchQuery[1]}`;
-      }
+      const m1 = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      if (m1 && m1[1]) return `https://drive.google.com/uc?export=download&id=${m1[1]}`;
+      const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+      if (m2 && m2[1]) return `https://drive.google.com/uc?export=download&id=${m2[1]}`;
     }
-    
-    // GitHub Repository direct zip download converter
     if (url.includes('github.com')) {
-      let cleanUrl = url.replace(/\/$/, '').replace(/\.git$/, '');
-      const match = cleanUrl.match(/github\.com\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)$/);
-      if (match) {
-        return `${cleanUrl}/archive/refs/heads/main.zip`;
+      const clean = url.replace(/\/$/, '').replace(/\.git$/, '');
+      if (/github\.com\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/.test(clean)) {
+        return `${clean}/archive/refs/heads/main.zip`;
       }
     }
-    
     return url;
   }
 
-  function htmlUnescape(str) {
-    if (!str) return '';
-    const txt = document.createElement('textarea');
-    txt.innerHTML = str;
-    return txt.value;
-  }
+  let appliedCouponCode = '';
 
   async function loadDetails() {
-
+    const spinEl = document.getElementById('loading-spinner');
+    if (spinEl && window.VRoyals && window.VRoyals.renderMascotLoader) {
+      window.VRoyals.renderMascotLoader(spinEl, 'Unlocking Product Specs...', 'Syncing live pricing & vault entitlements');
+    }
     const params = new URLSearchParams(window.location.search);
     const productId = params.get('id');
-    
-    if (!productId) {
-      window.location.href = 'projects.html';
-      return;
-    }
-    
+    if (!productId) { window.location.href = 'projects.html'; return; }
+
     try {
-      const response = await fetch(`/api/store/${productId}`);
-      if (!response.ok) throw new Error("Product not found");
-      const p = await response.json();
-      
-      // Update page metadata
-      document.title = `${p.title} — V Royals Studio`;
-      document.getElementById('page-title').textContent = `${p.title} — V Royals Studio`;
-      
-      // Update main text
-      document.getElementById('product-category').textContent = p.category.toUpperCase();
-      document.getElementById('product-title').innerHTML = `${p.title}<br><em style="font-style:normal;color:var(--accent)">Source Code</em>`;
-      document.getElementById('product-desc').textContent = p.description;
-      
-      // Update thumbnail image
-      const thumbnailEl = document.getElementById('product-thumbnail');
-      thumbnailEl.src = p.thumbnail || 'https://images.unsplash.com/photo-1551288049-bbbda5366fd9?auto=format&fit=crop&q=80&w=1200';
-      thumbnailEl.alt = p.title;
-      
-      // Update Price display (Showing total price including tax)
-      const basePrice = parseFloat(p.sale_price) || 0;
-      const tax = basePrice * 0.12;
-      const totalPrice = basePrice + tax;
-      
-      const originalBase = parseFloat(p.original_price) || 0;
-      const originalTotal = originalBase * 1.12;
-      
-      document.getElementById('product-price').textContent = `₹${totalPrice.toFixed(0)}`;
-      
-      const originalPriceEl = document.getElementById('product-original-price');
-      if (basePrice < originalBase) {
-        originalPriceEl.textContent = `₹${originalTotal.toFixed(0)}`;
-        originalPriceEl.style.display = 'inline-block';
-      } else {
-        originalPriceEl.style.display = 'none';
+      const resp = await fetch(`/api/store/${encodeURIComponent(productId)}`);
+      if (!resp.ok) throw new Error('Product unavailable');
+      const p = await resp.json();
+
+      const dec = window.VRoyals.decodeEntities;
+      const esc = window.VRoyals.escapeHtml;
+      const cur = p.currency_symbol || '₹';
+      const taxPct = Number(p.tax_rate_percent ?? 12);
+
+      document.title = `${dec(p.title)} — V Royals Studio`;
+      document.getElementById('page-title').textContent = document.title;
+      document.getElementById('product-category').textContent = (p.category || 'asset').toUpperCase();
+      document.getElementById('product-title').innerHTML = `${esc(p.title)} <span class="text-accent">Kit</span>`;
+      document.getElementById('product-desc').textContent = dec(p.description);
+      document.getElementById('product-version').textContent = `v${dec(p.version || '1.0')}`;
+
+      const thumbEl = document.getElementById('product-thumbnail');
+      thumbEl.src = window.VRoyals.safeUrl(p.thumbnail || 'assets/images/work_saas.png', 'assets/images/work_saas.png');
+      thumbEl.alt = dec(p.title);
+
+      if (p.demo_url && window.VRoyals.safeUrl(p.demo_url, '') !== '') {
+        const demoBtn = document.getElementById('demo-btn');
+        demoBtn.href = window.VRoyals.safeUrl(p.demo_url);
+        demoBtn.style.display = 'inline-flex';
       }
-      
-      // Update Breakdown details
-      document.getElementById('breakdown-base').textContent = `₹${basePrice.toFixed(2)}`;
-      document.getElementById('breakdown-tax').textContent = `₹${tax.toFixed(2)}`;
-      document.getElementById('breakdown-total').textContent = `₹${totalPrice.toFixed(2)}`;
-      
-      // Check if product is already purchased
+
+      const basePrice = Number(p.sale_price) || 0;
+      const originalBase = Number(p.original_price) || basePrice;
+      const mult = 1 + taxPct / 100;
+
+      function updatePriceDisplay(discountAmt = 0) {
+        const taxable = Math.max(0, basePrice - discountAmt);
+        const tax = taxable * (taxPct / 100);
+        const total = taxable + tax;
+        document.getElementById('product-price').textContent = `${cur}${Math.round(total).toLocaleString()}`;
+        document.getElementById('breakdown-base').textContent = `${cur}${basePrice.toFixed(2)}`;
+        document.getElementById('breakdown-tax-pct').textContent = String(taxPct);
+        document.getElementById('breakdown-tax').textContent = `${cur}${tax.toFixed(2)}`;
+        document.getElementById('breakdown-total').textContent = `${cur}${total.toFixed(2)}`;
+
+        const discRow = document.getElementById('breakdown-disc-row');
+        if (discountAmt > 0) {
+          discRow.style.display = 'flex';
+          document.getElementById('breakdown-disc').textContent = `-${cur}${discountAmt.toFixed(2)}`;
+        } else {
+          discRow.style.display = 'none';
+        }
+      }
+      updatePriceDisplay(0);
+
+      const origEl = document.getElementById('product-original-price');
+      if (basePrice < originalBase) {
+        origEl.textContent = `${cur}${Math.round(originalBase * mult).toLocaleString()}`;
+        origEl.style.display = 'inline-block';
+      }
+
+      // Check auth & ownership directly from backend
+      let isLoggedIn = false;
       let isPurchased = false;
       let driveLink = '';
       let guideLink = '';
-      
-      const cachedUser = sessionStorage.getItem('vroyals_user');
-      if (cachedUser) {
-        try {
-          const userObj = JSON.parse(cachedUser);
-          if (userObj.logged_in) {
-            const reelsResp = await fetch('/api/user/reels');
-            if (reelsResp.ok) {
-              const reels = await reelsResp.json();
-              const matchingReel = reels.find(r => htmlUnescape(r.title).toLowerCase() === htmlUnescape(p.title).toLowerCase());
-              if (matchingReel) {
-                isPurchased = true;
-                driveLink = matchingReel.drive_link;
-                guideLink = matchingReel.guide_link;
-              }
+
+      try {
+        const stResp = await fetch('/api/user/status');
+        const st = await stResp.json();
+        isLoggedIn = Boolean(st.logged_in);
+        if (isLoggedIn) {
+          const reelsResp = await fetch('/api/user/reels');
+          if (reelsResp.ok) {
+            const reels = await reelsResp.json();
+            const match = reels.find(r => dec(r.title).toLowerCase() === dec(p.title).toLowerCase());
+            if (match) {
+              isPurchased = true;
+              driveLink = match.drive_link;
+              guideLink = match.guide_link;
             }
           }
-        } catch(err) {
-          console.warn("Error checking purchased items:", err);
         }
-      }
-      
-      // Update Buttons
+      } catch (err) {}
+
       const buyBtn = document.getElementById('buy-btn');
       const askBtn = document.getElementById('ask-btn');
-      
-      if (isPurchased) {
-        // Change Buy Button to Download Button
-        buyBtn.textContent = "Download Project 📥";
-        buyBtn.href = convertToDirectDownload(driveLink);
-        buyBtn.target = "_blank";
-        buyBtn.style.background = "linear-gradient(135deg, #22c55e 0%, #15803d 100%)";
-        buyBtn.style.borderColor = "#22c55e";
-        buyBtn.style.color = "#fff";
-        buyBtn.style.opacity = "1";
-        buyBtn.disabled = false;
-        
-        // Show setup guide if guide_link exists
-        if (guideLink) {
-          askBtn.textContent = "View Setup Guide 📖";
-          askBtn.href = guideLink;
-          askBtn.target = "_blank";
-          askBtn.style.borderColor = "var(--accent2)";
-          askBtn.style.color = "var(--accent2)";
-        } else {
-          askBtn.href = `contact.html?product=${encodeURIComponent(p.title)}&ask=1`;
-        }
-        
-        // Add an Unlocked message to the buy box
-        const guaranteeEl = buyBtn.closest('.buy-box').querySelector('.guarantee');
-        if (guaranteeEl) {
-          guaranteeEl.innerHTML = "✅ Unlocked · Lifetime access granted";
-          guaranteeEl.style.color = "#22c55e";
-          guaranteeEl.style.fontWeight = "600";
-        }
-      } else {
-        // Remove any default click behavior and attach Razorpay checkout handler
-        buyBtn.addEventListener('click', async function(e) {
 
-        e.preventDefault();
-        
-        // Check authentication status
-        const cachedUser = sessionStorage.getItem('vroyals_user');
-        let isLoggedIn = false;
-        if (cachedUser) {
-          try {
-            isLoggedIn = JSON.parse(cachedUser).logged_in;
-          } catch(err) {}
+      if (isPurchased) {
+        document.getElementById('coupon-box').style.display = 'none';
+        buyBtn.textContent = 'Download Package →';
+        buyBtn.href = window.VRoyals.safeUrl(convertToDirectDownload(driveLink), 'my-reels.html');
+        buyBtn.target = '_blank';
+        buyBtn.rel = 'noopener noreferrer';
+        buyBtn.style.background = 'linear-gradient(135deg, #22c55e, #15803d)';
+        buyBtn.style.color = '#fff';
+
+        if (guideLink && window.VRoyals.safeUrl(guideLink, '')) {
+          askBtn.textContent = 'Open Setup Guide ↗';
+          askBtn.href = window.VRoyals.safeUrl(guideLink);
+          askBtn.target = '_blank';
+          askBtn.rel = 'noopener noreferrer';
+        } else {
+          askBtn.href = `contact.html?product=${encodeURIComponent(dec(p.title))}`;
         }
-        
-        if (!isLoggedIn) {
-          // Double check status from backend
+        const gEl = document.getElementById('buy-guarantee');
+        gEl.textContent = '✓ Unlocked in your Client Vault';
+        gEl.style.color = 'var(--green)';
+      } else {
+        // Coupon Handler
+        document.getElementById('apply-coupon-btn').addEventListener('click', async () => {
+          const code = document.getElementById('coupon-input').value.trim().toUpperCase();
+          const msgEl = document.getElementById('coupon-msg');
+          if (!code) return;
           try {
-            const authResp = await fetch('/api/user/status');
-            const authData = await authResp.json();
-            if (authData.logged_in) {
-              isLoggedIn = true;
-              sessionStorage.setItem('vroyals_user', JSON.stringify(authData));
+            const cResp = await fetch('/api/store/validate-coupon', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ product_id: productId, coupon_code: code })
+            });
+            const cData = await cResp.json();
+            msgEl.style.display = 'block';
+            if (cResp.ok && cData.valid) {
+              appliedCouponCode = cData.code;
+              msgEl.style.color = 'var(--green)';
+              msgEl.textContent = `✓ Code ${cData.code} applied (-${cur}${Number(cData.discount_amount).toFixed(2)})`;
+              updatePriceDisplay(Number(cData.discount_amount));
+            } else {
+              appliedCouponCode = '';
+              msgEl.style.color = '#f87171';
+              msgEl.textContent = cData.error || 'Invalid promo code.';
+              updatePriceDisplay(0);
             }
-          } catch(err) {}
-        }
-        
-        if (!isLoggedIn) {
-          alert("Please login to purchase and download this project.");
-          window.location.href = `login.html?redirect=project-details.html?id=${productId}`;
-          return;
-        }
-        
-        // Prevent multiple clicks
-        if (buyBtn.disabled) return;
-        buyBtn.disabled = true;
-        buyBtn.style.opacity = '0.7';
-        buyBtn.textContent = "Initiating Checkout... ⏳";
-        
-        try {
-          const orderResp = await fetch('/api/payment/create-order', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ product_id: productId })
-          });
-          
-          if (!orderResp.ok) {
-            const errData = await orderResp.json();
-            throw new Error(errData.error || "Failed to create payment order.");
+          } catch (e) {}
+        });
+
+        buyBtn.addEventListener('click', async e => {
+          e.preventDefault();
+          if (!isLoggedIn) {
+            window.location.href = `login.html?redirect=${encodeURIComponent('project-details.html?id=' + productId)}`;
+            return;
           }
-          
-          const orderData = await orderResp.json();
-          
-          const options = {
-            "key": orderData.key_id,
-            "amount": orderData.amount,
-            "currency": orderData.currency,
-            "name": "V Royals Studio",
-            "description": `Unlock ${orderData.product_title}`,
-            "order_id": orderData.order_id,
-            "handler": async function (response) {
-              buyBtn.textContent = "Verifying Transaction... 🔒";
-              try {
-                const verifyResp = await fetch('/api/payment/verify', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    razorpay_payment_id: response.razorpay_payment_id,
-                    razorpay_order_id: response.razorpay_order_id,
-                    razorpay_signature: response.razorpay_signature,
-                    product_id: productId
-                  })
-                });
-                
-                const verifyData = await verifyResp.json();
-                if (verifyResp.ok && verifyData.success) {
-                  alert("🎉 Payment Successful! Access granted to " + orderData.product_title + ".");
-                  window.location.href = 'my-reels.html';
-                } else {
-                  alert(`❌ Payment verification failed: ${verifyData.error}`);
-                  buyBtn.disabled = false;
-                  buyBtn.style.opacity = '1';
-                  buyBtn.textContent = "Get Access Now 🔒";
-                }
-              } catch (verifyErr) {
-                alert("❌ Server connection lost during payment verification.");
-                buyBtn.disabled = false;
-                buyBtn.style.opacity = '1';
-                buyBtn.textContent = "Get Access Now 🔒";
-              }
-            },
-            "prefill": {
-              "name": orderData.user_name,
-              "email": orderData.user_email
-            },
-            "theme": {
-              "color": "#e2a93e"
-            },
-            "modal": {
-              "ondismiss": function() {
-                buyBtn.disabled = false;
-                buyBtn.style.opacity = '1';
-                buyBtn.textContent = "Get Access Now 🔒";
-              }
-            }
+          if (buyBtn.dataset.busy === '1') return;
+          buyBtn.dataset.busy = '1';
+          buyBtn.style.opacity = '0.7';
+          buyBtn.textContent = 'Initializing Checkout...';
+
+          const resetBtn = () => {
+            buyBtn.dataset.busy = '0';
+            buyBtn.style.opacity = '1';
+            buyBtn.textContent = 'Unlock Instant Access';
           };
-          
-          const rzp = new Razorpay(options);
-          rzp.open();
-          
-        } catch(err) {
-          alert(`❌ ${err.message}`);
-          buyBtn.disabled = false;
-          buyBtn.style.opacity = '1';
-          buyBtn.textContent = "Get Access Now 🔒";
-        }
-      });
-      
-      document.getElementById('ask-btn').href = `contact.html?product=${encodeURIComponent(p.title)}&ask=1`;
+
+          try {
+            const orderResp = await fetch('/api/payment/create-order', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ product_id: productId, coupon_code: appliedCouponCode })
+            });
+            const orderData = await orderResp.json();
+            if (!orderResp.ok) throw new Error(orderData.error || 'Failed to initiate payment.');
+
+            const options = {
+              key: orderData.key_id,
+              amount: orderData.amount,
+              currency: orderData.currency,
+              name: 'V Royals Studio',
+              description: `Unlock ${orderData.product_title}`,
+              order_id: orderData.order_id,
+              handler: async function (response) {
+                buyBtn.textContent = 'Verifying Payment...';
+                try {
+                  const verifyResp = await fetch('/api/payment/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      razorpay_payment_id: response.razorpay_payment_id,
+                      razorpay_order_id: response.razorpay_order_id,
+                      razorpay_signature: response.razorpay_signature,
+                      product_id: productId
+                    })
+                  });
+                  const verifyData = await verifyResp.json();
+                  if (verifyResp.ok && verifyData.success) {
+                    window.VRoyals.showToast('Payment verified! Unlocking Vault...', 'success');
+                    setTimeout(() => { window.location.href = 'my-reels.html'; }, 800);
+                  } else {
+                    window.VRoyals.showToast(verifyData.error || 'Verification failed', 'error');
+                    resetBtn();
+                  }
+                } catch (err) {
+                  window.VRoyals.showToast('Verification connection error.', 'error');
+                  resetBtn();
+                }
+              },
+              prefill: { name: orderData.user_name, email: orderData.user_email },
+              theme: { color: '#f5c518' },
+              modal: { ondismiss: resetBtn }
+            };
+            const rzp = new Razorpay(options);
+            rzp.open();
+          } catch (err) {
+            window.VRoyals.showToast(err.message, 'error');
+            resetBtn();
+          }
+        });
+        askBtn.href = `contact.html?service=Other&note=${encodeURIComponent('Question about: ' + dec(p.title))}`;
       }
 
-
-      
-      // Render Tech Stack chips
       const techContainer = document.getElementById('product-tech-tags');
       techContainer.innerHTML = '';
       if (p.tech_stack) {
-        const tags = p.tech_stack.split(',');
-        tags.forEach(t => {
+        p.tech_stack.split(',').forEach(t => {
           const chip = document.createElement('span');
           chip.className = 'tag-chip';
           chip.textContent = t.trim();
           techContainer.appendChild(chip);
         });
-      } else {
-        techContainer.innerHTML = '<span style="color:var(--muted)">Not specified</span>';
       }
-      
-      // Hide spinner, show content
-      document.getElementById('loading-spinner').style.display = 'none';
-      const detailsContent = document.getElementById('details-content');
-      detailsContent.style.display = 'block';
-      setTimeout(() => {
-        detailsContent.classList.add('loaded');
-      }, 50);
 
+      document.getElementById('loading-spinner').style.display = 'none';
+      document.getElementById('details-content').style.display = 'block';
     } catch (e) {
-      console.error(e);
-      document.getElementById('details-content').style.display = 'none';
-      const spinner = document.getElementById('loading-spinner');
-      spinner.style.display = 'flex';
-      spinner.innerHTML = `
-        <div style="font-size:3rem; margin-bottom:1rem">⚠️</div>
-        <h3>Failed to load product details</h3>
-        <p style="color:var(--muted); margin-top:0.5rem">The product may have been removed or does not exist.</p>
-        <a href="projects.html" class="btn btn-primary btn-sm" style="margin-top:1.5rem">Back to Store</a>
-      `;
+      document.getElementById('loading-spinner').innerHTML = `
+        <h3 style="margin-bottom:0.5rem;">Product Not Found</h3>
+        <p style="color:var(--muted);">This asset may be private or no longer available.</p>
+        <a href="projects.html" class="btn btn-primary btn-sm" style="margin-top:1.25rem;">Back to Store</a>`;
     }
   }
-  
   window.addEventListener('DOMContentLoaded', loadDetails);
 </script>
 </body>
