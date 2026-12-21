@@ -5,7 +5,6 @@ import hmac
 import io
 import json
 import os
-import random
 import re
 import secrets
 import time
@@ -63,7 +62,9 @@ from backend.security import (
     clean_text,
     contains_links,
     decrypt_id,
+    decrypt_secret_field,
     encrypt_id,
+    encrypt_secret_field,
     generate_unsubscribe_token,
     get_client_ip,
     get_csrf_token,
@@ -107,6 +108,7 @@ app.config["SESSION_COOKIE_SECURE"] = is_prod
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024  # 4 MB max request body guard
 
 # Razorpay Client
 RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
@@ -259,6 +261,11 @@ def set_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
+    if request.path.startswith("/api/media/"):
+        response.headers["Cross-Origin-Resource-Policy"] = "same-site"
+    elif request.path.startswith("/api/"):
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
 
     if (request.path.startswith("/api/") and not request.path.startswith("/api/media/")) or request.path.endswith(".html") or request.path in ("/", "/admin", "/manager", "/my-reels", "/unsubscribe"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -665,7 +672,7 @@ def forgot_password():
             "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES (%s, %s, %s)",
             (user_row["id"], token_hash, expires_at),
         )
-        reset_url = f"{request.url_root.rstrip('/')}/forgot-password.html?token={raw_token}"
+        reset_url = f"{_public_base_url()}/forgot-password.html?token={raw_token}"
         send_password_reset_email(user_row["email"], user_row.get("full_name") or "User", reset_url)
         log_audit(None, "password_reset_requested", "user", user_row["id"], f"Reset requested for {email}")
 
@@ -705,7 +712,7 @@ def reset_password():
 
     pw_hash = generate_password_hash(new_password)
     execute_query("UPDATE users SET password_hash = %s WHERE id = %s", (pw_hash, token_row["user_id"]))
-    execute_query("UPDATE password_reset_tokens SET used = TRUE WHERE id = %s", (token_row["id"],))
+    execute_query("UPDATE password_reset_tokens SET used = TRUE WHERE user_id = %s AND used = FALSE", (token_row["user_id"],))
     log_audit(None, "password_reset_completed", "user", token_row["user_id"], f"Password updated for {token_row['email']}")
     return jsonify({"success": True, "message": "Password updated successfully. You can now log in."})
 
@@ -745,14 +752,15 @@ def google_callback():
 
         expected_nonce = session.pop("oauth_nonce", None)
         next_target = ""
-        if state:
-            decoded_state = urllib.parse.unquote(state)
-            if "|" in decoded_state:
-                provided_nonce, next_target = decoded_state.split("|", 1)
-            else:
-                provided_nonce = decoded_state
-            if expected_nonce and not hmac.compare_digest(expected_nonce, provided_nonce):
-                return redirect(url_for("login_page", error="Invalid OAuth security state."))
+        if not expected_nonce or not state:
+            return redirect(url_for("login_page", error="Missing or expired OAuth security state."))
+        decoded_state = urllib.parse.unquote(state)
+        if "|" in decoded_state:
+            provided_nonce, next_target = decoded_state.split("|", 1)
+        else:
+            provided_nonce = decoded_state
+        if not hmac.compare_digest(expected_nonce, provided_nonce):
+            return redirect(url_for("login_page", error="Invalid OAuth security state."))
 
         google_client_id = os.getenv("GOOGLE_CLIENT_ID")
         google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
@@ -858,7 +866,16 @@ def get_user_reels():
         (current_user.id,),
         fetch=True,
     )
-    result = rows if rows else []
+    result = [
+        {
+            "id": r["id"],
+            "title": r["title"],
+            "drive_link": decrypt_secret_field(r.get("drive_link")),
+            "guide_link": decrypt_secret_field(r.get("guide_link")) if r.get("guide_link") else None,
+            "created_at": r["created_at"],
+        }
+        for r in (rows or [])
+    ]
     db_cache.set(cache_key, result)
     return jsonify(result)
 
@@ -1073,8 +1090,8 @@ def _format_store_product(row, include_private_links=False, sales_map=None):
         "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
     }
     if include_private_links:
-        payload["source_code_link"] = row.get("source_code_link") or ""
-        payload["guide_link"] = row.get("guide_link") or ""
+        payload["source_code_link"] = decrypt_secret_field(row.get("source_code_link"))
+        payload["guide_link"] = decrypt_secret_field(row.get("guide_link")) if row.get("guide_link") else ""
         payload["gallery_json"] = row.get("gallery_json") or ""
     return payload
 
@@ -1323,8 +1340,8 @@ def payment_create_order():
             (
                 current_user.id,
                 product["title"],
-                product.get("source_code_link") or "",
-                product.get("guide_link"),
+                encrypt_secret_field(product.get("source_code_link") or ""),
+                encrypt_secret_field(product.get("guide_link")),
                 f"Claimed free via promo {applied_code}",
             ),
         )
@@ -1488,7 +1505,12 @@ def payment_verify():
     if not existing_reel:
         execute_query(
             "INSERT INTO user_reels (user_id, title, drive_link, guide_link) VALUES (%s, %s, %s, %s)",
-            (current_user.id, product["title"], product.get("source_code_link") or "", product.get("guide_link")),
+            (
+                current_user.id,
+                product["title"],
+                encrypt_secret_field(product.get("source_code_link") or ""),
+                encrypt_secret_field(product.get("guide_link")),
+            ),
         )
         db_cache.delete(f"user_reels_{current_user.id}")
 
@@ -1624,7 +1646,7 @@ def send_contact_otp():
     if not is_valid_email(email_addr):
         return jsonify({"error": "Please enter a valid email address"}), 400
 
-    otp = str(random.randint(100000, 999999))
+    otp = str(secrets.randbelow(900000) + 100000)
     expiration = int(time.time()) + 600
     signature = generate_otp_signature(email_addr, otp, expiration)
 
@@ -1684,6 +1706,10 @@ def api_contact():
         expected_sig = generate_otp_signature(email_addr, otp, exp_int)
         if not hmac.compare_digest(expected_sig, signature):
             return jsonify({"error": "Invalid verification code."}), 400
+        sig_hash = hashlib.sha256(signature.encode()).hexdigest()
+        if db_cache.get(f"otp_used:{sig_hash}", timeout=660):
+            return jsonify({"error": "This OTP has already been used. Please request a new one."}), 400
+        db_cache.set(f"otp_used:{sig_hash}", True)
 
     # Persist inquiry in DB so Admin & Manager can track, filter, and reply
     inq = execute_returning(
@@ -2006,7 +2032,13 @@ def manage_create_manual_order():
         if not existing_reel:
             execute_query(
                 "INSERT INTO user_reels (user_id, title, drive_link, guide_link, granted_by) VALUES (%s, %s, %s, %s, %s)",
-                (user_row["id"], product_row["title"], product_row["source_code_link"], product_row.get("guide_link"), current_user.id),
+                (
+                    user_row["id"],
+                    product_row["title"],
+                    encrypt_secret_field(product_row["source_code_link"]),
+                    encrypt_secret_field(product_row.get("guide_link")),
+                    current_user.id,
+                ),
             )
             db_cache.delete(f"user_reels_{user_row['id']}")
 
@@ -2021,7 +2053,7 @@ def manage_create_manual_order():
             amount,
             manual_pay_id,
             manual_order_id,
-            request.url_root,
+            _public_base_url(),
             currency=cfg.get("currency_symbol", "₹"),
             tax_rate=tax_rate,
         )
@@ -2721,7 +2753,8 @@ def admin_store_add():
         (
             parsed["title"], parsed["description"], parsed["price"], parsed["sale_price"],
             parsed["thumbnail_url"], parsed["tech_stack"], parsed["category"],
-            parsed["source_code_link"], parsed["is_public"], parsed["guide_link"],
+            encrypt_secret_field(parsed["source_code_link"]), parsed["is_public"],
+            encrypt_secret_field(parsed["guide_link"]),
             parsed["badge_text"], parsed["demo_url"], parsed["gallery_json"], parsed["version"],
         ),
     )
@@ -2757,7 +2790,8 @@ def admin_store_update(product_id):
         (
             parsed["title"], parsed["description"], parsed["price"], parsed["sale_price"],
             parsed["thumbnail_url"], parsed["tech_stack"], parsed["category"],
-            parsed["source_code_link"], parsed["is_public"], parsed["guide_link"],
+            encrypt_secret_field(parsed["source_code_link"]), parsed["is_public"],
+            encrypt_secret_field(parsed["guide_link"]),
             parsed["badge_text"], parsed["demo_url"], parsed["gallery_json"], parsed["version"], real_id,
         ),
     )
@@ -2791,8 +2825,15 @@ def admin_access_list():
         ORDER BY ur.created_at DESC
         """,
         fetch=True,
-    )
-    return jsonify(rows if rows else [])
+    ) or []
+    return jsonify([
+        {
+            **r,
+            "drive_link": decrypt_secret_field(r.get("drive_link")),
+            "guide_link": decrypt_secret_field(r.get("guide_link")) if r.get("guide_link") else None,
+        }
+        for r in rows
+    ])
 
 
 @app.route("/api/admin/access/grant", methods=["POST"])
@@ -2827,13 +2868,20 @@ def admin_access_grant():
 
     execute_query(
         "INSERT INTO user_reels (user_id, title, drive_link, guide_link, granted_by, notes) VALUES (%s, %s, %s, %s, %s, %s)",
-        (user_id, title, drive_link, guide_link or None, current_user.id, notes),
+        (
+            user_id,
+            title,
+            encrypt_secret_field(drive_link),
+            encrypt_secret_field(guide_link),
+            current_user.id,
+            notes,
+        ),
     )
     db_cache.delete(f"user_reels_{user_id}")
     log_audit(current_user, "vault_access_granted", "user_reels", user_id, f"{title} -> {user_row['email']}")
 
     if notify_user and user_row.get("email"):
-        send_access_granted_email(user_row["email"], user_row.get("full_name") or "Client", title, request.url_root)
+        send_access_granted_email(user_row["email"], user_row.get("full_name") or "Client", title, _public_base_url())
 
     return jsonify({"success": True})
 

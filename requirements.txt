@@ -9,3 +9,4 @@ werkzeug
 gunicorn
 urllib3<2
 razorpay
+cryptography

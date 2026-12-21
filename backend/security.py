@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import hmac
 import html
 import math
@@ -5,6 +7,7 @@ import os
 import re
 import secrets
 from urllib.parse import urlparse
+from cryptography.fernet import Fernet, InvalidToken
 from flask import request, session, current_app
 from itsdangerous import URLSafeSerializer
 from backend.database import execute_query
@@ -69,9 +72,20 @@ def is_same_origin_request():
     return True
 
 
+def _get_signing_secret():
+    secret = None
+    try:
+        secret = current_app.secret_key
+    except RuntimeError:
+        pass
+    secret = secret or os.getenv("SECRET_KEY")
+    if not secret:
+        raise RuntimeError("SECRET_KEY is required for cryptographic signing and encryption.")
+    return str(secret)
+
+
 def get_id_serializer():
-    secret = current_app.secret_key or os.getenv("SECRET_KEY") or "vroyals_fallback_serializer"
-    return URLSafeSerializer(secret)
+    return URLSafeSerializer(_get_signing_secret())
 
 
 def encrypt_id(integer_id):
@@ -91,8 +105,45 @@ def decrypt_id(encrypted_id_str):
 
 
 def get_unsubscribe_serializer():
-    secret = current_app.secret_key or os.getenv("SECRET_KEY") or "vroyals_fallback_serializer"
-    return URLSafeSerializer(secret, salt="vroyals-email-unsubscribe")
+    return URLSafeSerializer(_get_signing_secret(), salt="vroyals-email-unsubscribe")
+
+
+ENC_PREFIX = "enc:v1:"
+
+
+def _get_fernet_cipher():
+    """Build an authenticated Fernet cipher (AES-128-CBC + HMAC-SHA256) using a domain-separated key."""
+    override_key = (os.getenv("DATA_ENCRYPTION_KEY") or "").strip()
+    raw_material = override_key if override_key else f"vroyals-fernet-at-rest-v1:{_get_signing_secret()}"
+    derived = base64.urlsafe_b64encode(hashlib.sha256(raw_material.encode("utf-8")).digest())
+    return Fernet(derived)
+
+
+def encrypt_secret_field(value):
+    """Encrypt sensitive fields (private repo/Drive delivery URLs) at rest with Fernet. Idempotent."""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    if s.startswith(ENC_PREFIX):
+        return s
+    token = _get_fernet_cipher().encrypt(s.encode("utf-8")).decode("ascii")
+    return f"{ENC_PREFIX}{token}"
+
+
+def decrypt_secret_field(value):
+    """Decrypt 'enc:v1:...' values; transparently returns legacy plaintext during migration."""
+    if not value:
+        return ""
+    s = str(value).strip()
+    if not s.startswith(ENC_PREFIX):
+        return s
+    token = s[len(ENC_PREFIX):].encode("ascii")
+    try:
+        return _get_fernet_cipher().decrypt(token).decode("utf-8")
+    except (InvalidToken, ValueError, TypeError):
+        return ""
 
 
 def generate_unsubscribe_token(user_id, email):
