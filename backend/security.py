@@ -90,6 +90,45 @@ def decrypt_id(encrypted_id_str):
         return None
 
 
+def get_unsubscribe_serializer():
+    secret = current_app.secret_key or os.getenv("SECRET_KEY") or "vroyals_fallback_serializer"
+    return URLSafeSerializer(secret, salt="vroyals-email-unsubscribe")
+
+
+def generate_unsubscribe_token(user_id, email):
+    """Create a tamper-proof HMAC-signed token bound to both user_id and normalized email."""
+    return get_unsubscribe_serializer().dumps({
+        "u": int(user_id),
+        "e": str(email).strip().lower(),
+    })
+
+
+def verify_unsubscribe_token(token):
+    """Verify signed unsubscribe token and return (user_id, email) or (None, None)."""
+    if not token or not isinstance(token, str):
+        return None, None
+    try:
+        payload = get_unsubscribe_serializer().loads(token.strip())
+        if not isinstance(payload, dict):
+            return None, None
+        uid = int(payload.get("u"))
+        email = str(payload.get("e") or "").strip().lower()
+        if uid <= 0 or not is_valid_email(email):
+            return None, None
+        return uid, email
+    except Exception:
+        return None, None
+
+
+def mask_email(email):
+    """Mask an email address for safe status confirmation display."""
+    if not email or "@" not in email:
+        return "your account email"
+    local, domain = email.split("@", 1)
+    prefix = local[:2] if len(local) > 2 else local[:1]
+    return f"{prefix}***@{domain}"
+
+
 def is_safe_for_headers(val):
     if not val or not isinstance(val, str):
         return False

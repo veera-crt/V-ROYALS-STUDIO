@@ -274,6 +274,13 @@
       grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
       gap: 1rem;
     }
+    .broadcast-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.95fr;
+      gap: 1.25rem;
+      align-items: start;
+      margin-bottom: 1.5rem;
+    }
 
     .admin-only-el { display: none; }
     body.role-admin .console-sidebar-group.admin-only-el { display: block; }
@@ -284,7 +291,7 @@
     /* ── RESPONSIVE CONSOLE ── */
     @media (max-width: 1100px) {
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .analytics-row { grid-template-columns: 1fr; }
+      .analytics-row, .broadcast-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 960px) {
       .console-shell { grid-template-columns: 1fr; gap: 1rem; }
@@ -368,6 +375,7 @@
       <div class="sidebar-group-title">Admin Control</div>
       <div class="sidebar-nav">
         <button type="button" class="console-tab-btn admin-only-el" data-tab="users"><span>Team &amp; Roles</span></button>
+        <button type="button" class="console-tab-btn admin-only-el" data-tab="broadcast"><span>Email Broadcast</span></button>
         <button type="button" class="console-tab-btn admin-only-el" data-tab="configs"><span>Site Configurations</span></button>
         <button type="button" class="console-tab-btn admin-only-el" data-tab="security"><span>Security &amp; Email</span></button>
       </div>
@@ -721,6 +729,7 @@
               <th>User</th>
               <th>Role</th>
               <th>Status</th>
+              <th>Email Updates</th>
               <th>Last Login</th>
               <th>Manage Access</th>
             </tr>
@@ -730,7 +739,129 @@
       </div>
     </section>
 
-    <!-- 10. SITE CONFIGURATIONS [ADMIN ONLY] -->
+    <!-- 10. EMAIL BROADCAST STUDIO [ADMIN ONLY] -->
+    <section id="tab-broadcast" class="console-section admin-only-el">
+      <div class="kpi-grid" id="broadcast-kpi-grid" style="margin-bottom:1.25rem;"></div>
+
+      <div class="panel-card" style="padding:1rem 1.25rem;border-color:rgba(34,197,94,0.3);background:rgba(34,197,94,0.05);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
+          <div style="font-size:0.84rem;">
+            <strong style="color:var(--green);">Compliance Active (CAN-SPAM · GDPR · RFC 8058):</strong>
+            Every broadcast automatically includes a one-click <code>List-Unsubscribe</code> header, signed footer unsubscribe &amp; preference links, and strictly excludes unsubscribed or suspended accounts.
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.applyBroadcastPreset('feature_update')">Template: New Feature</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.applyBroadcastPreset('promo_offer')">Template: Promo Code</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="window.ConsoleApp.applyBroadcastPreset('product_launch')">Template: Store Drop</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="broadcast-grid">
+        <div class="panel-card" style="margin:0;">
+          <h3 style="margin-bottom:0.35rem;">Compose Broadcast Campaign</h3>
+          <p style="font-size:0.84rem;margin-bottom:1.2rem;">Notify subscribed members about new platform features, security kits, or limited-time promo codes.</p>
+
+          <form id="broadcast-form">
+            <div class="form-grid">
+              <div class="c-field">
+                <label>Campaign Type</label>
+                <select id="bc-type">
+                  <option value="feature_update">New Feature Update</option>
+                  <option value="promo_offer">Promo Code / Offer</option>
+                  <option value="product_launch">New Store Kit Launch</option>
+                  <option value="announcement">General Announcement</option>
+                </select>
+              </div>
+              <div class="c-field">
+                <label>Target Audience (Subscribed Only)</label>
+                <select id="bc-audience">
+                  <option value="all_subscribed">All Subscribed Accounts</option>
+                  <option value="clients_only">Client Accounts Only</option>
+                  <option value="buyers_only">Past Buyers Only</option>
+                  <option value="non_buyers_only">Prospects (No Purchases Yet)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="c-field">
+                <label>Email Subject*</label>
+                <input type="text" id="bc-subject" required maxlength="140" placeholder="e.g. New Spotlight Search &amp; 20% Off Promo Inside"/>
+              </div>
+              <div class="c-field">
+                <label>Email Headline*</label>
+                <input type="text" id="bc-headline" required maxlength="160" placeholder="e.g. Introducing ⌘K Vault &amp; Member Offer"/>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="c-field">
+                <label>Active Coupon (Optional)</label>
+                <select id="bc-coupon-select">
+                  <option value="">-- No Promo Code --</option>
+                </select>
+              </div>
+              <div class="c-field">
+                <label>Or Enter Promo Code</label>
+                <input type="text" id="bc-promo-code" maxlength="40" placeholder="e.g. ROYAL20" style="text-transform:uppercase;"/>
+              </div>
+            </div>
+
+            <div class="c-field" style="margin-bottom:1rem;">
+              <label>Message Body*</label>
+              <textarea id="bc-message" rows="6" required maxlength="5000" placeholder="Explain the new feature, release highlights, or promo details cleanly..."></textarea>
+            </div>
+
+            <div class="form-grid">
+              <div class="c-field">
+                <label>Button Label (Optional)</label>
+                <input type="text" id="bc-cta-label" maxlength="48" placeholder="Explore Project Store →" value="Explore Project Store →"/>
+              </div>
+              <div class="c-field">
+                <label>Button Link (Optional)</label>
+                <input type="text" id="bc-cta-url" maxlength="500" placeholder="/projects.html" value="/projects.html"/>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:0.75rem;flex-wrap:wrap;align-items:center;margin-top:0.5rem;">
+              <button type="button" class="btn btn-ghost btn-sm" id="bc-test-btn">Send Test to My Email</button>
+              <button type="submit" class="btn btn-primary btn-sm" id="bc-send-btn">Broadcast to Subscribed Users →</button>
+              <span id="bc-target-preview" style="font-size:0.78rem;color:var(--muted);"></span>
+            </div>
+            <div id="bc-result-msg" style="font-size:0.84rem;margin-top:0.85rem;"></div>
+          </form>
+        </div>
+
+        <!-- LIVE INBOX PREVIEW -->
+        <div class="panel-card" style="margin:0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.85rem;">
+            <h4 style="margin:0;">Live Email Preview</h4>
+            <span class="badge badge-gold">RFC 8058 Compliant</span>
+          </div>
+          <div id="bc-live-preview" style="background:#050508;border:1px solid var(--border-hi);border-radius:20px;overflow:hidden;"></div>
+        </div>
+      </div>
+
+      <h3 style="margin:1.5rem 0 0.85rem;">Broadcast Campaign History</h3>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Type</th>
+              <th>Subject &amp; Headline</th>
+              <th>Promo</th>
+              <th>Audience</th>
+              <th>Delivery / Suppressed</th>
+            </tr>
+          </thead>
+          <tbody id="broadcast-history-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 11. SITE CONFIGURATIONS [ADMIN ONLY] -->
     <section id="tab-configs" class="console-section admin-only-el">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1.25rem;">
         <div>

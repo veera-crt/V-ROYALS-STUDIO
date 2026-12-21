@@ -13,6 +13,7 @@
   let ordersList = [];
   let inquiriesList = [];
   let configsList = [];
+  let broadcastData = { stats: {}, coupons: [], campaigns: [] };
   let currencySymbol = '₹';
 
   function showTableLoader(tbodyId, cols, title = 'Loading from Neon DB...') {
@@ -99,11 +100,12 @@
     await Promise.allSettled([loadAnalytics(), loadPricing(), loadStore(), loadOrders()]);
     // Wave 2: CRM, Vault, Coupons, Reviews, Users
     await Promise.allSettled([loadInquiries(), loadUsers(), loadAccessGrants(), loadCoupons(), loadReviews()]);
-    // Wave 3: Admin-only configs & security logs
+    // Wave 3: Admin-only configs, broadcast overview & security logs
     if (isAdmin) {
       showTableLoader('email-logs-tbody', 5, 'Loading Email Delivery Logs...');
       showTableLoader('audit-logs-tbody', 6, 'Loading Security Audit Trail...');
-      await Promise.allSettled([loadConfigs(), loadAuditLogs(), loadEmailLogs()]);
+      showTableLoader('broadcast-history-tbody', 6, 'Loading Broadcast History...');
+      await Promise.allSettled([loadConfigs(), loadAuditLogs(), loadEmailLogs(), loadBroadcastOverview()]);
     }
   }
 
@@ -778,6 +780,7 @@
         <td><div style="font-weight:600;">${esc()(u.full_name || 'User')}</div><div style="font-size:0.76rem;color:var(--muted);">${esc()(u.email)}</div></td>
         <td><span class="badge ${rCls}">${esc()((u.role || 'user').toUpperCase())}</span></td>
         <td><span class="badge ${u.is_active ? 'badge-green' : 'badge-red'}">${u.is_active ? 'ACTIVE' : 'SUSPENDED'}</span></td>
+        <td><span class="badge ${u.email_subscribed !== false ? 'badge-green' : 'badge-muted'}">${u.email_subscribed !== false ? 'SUBSCRIBED' : 'UNSUBSCRIBED'}</span></td>
         <td class="mono" style="font-size:0.75rem;">${u.last_login_at ? new Date(u.last_login_at).toLocaleDateString() : 'Never'}</td>
         <td>
           <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
@@ -963,6 +966,204 @@
     toast(d.message || 'Cache cleared', r.ok ? 'success' : 'error');
   }
 
+  // ── 12. ADMIN: EMAIL BROADCAST STUDIO ──
+  const BROADCAST_PRESETS = {
+    feature_update: {
+      type: 'feature_update',
+      subject: 'New on V Royals Studio: Instant Client Vault & Spotlight Search',
+      headline: 'Faster Vault Downloads & Global Search Are Live',
+      promo: '',
+      message: 'We just rolled out major upgrades across V Royals Studio — including instant Spotlight Search (⌘K), faster PostgreSQL Vault syncing, and improved invoice delivery.\n\nSign in anytime to explore the new experience and manage your builds seamlessly.',
+      ctaLabel: 'Explore What’s New →',
+      ctaUrl: '/index.html',
+    },
+    promo_offer: {
+      type: 'promo_offer',
+      subject: 'Member Exclusive: Unlock Special Savings on Store Source Kits',
+      headline: 'Claim Your Limited-Time Studio Discount',
+      promo: 'FIRST_ACTIVE',
+      message: 'As a registered V Royals Studio member, use your exclusive promo code below at checkout to save on production source code kits and security toolkits.\n\nInstant repository access and verified email invoices are included with every order.',
+      ctaLabel: 'Redeem at Project Store →',
+      ctaUrl: '/projects.html',
+    },
+    product_launch: {
+      type: 'product_launch',
+      subject: 'Just Dropped: New Production Source Code & Security Kit',
+      headline: 'Fresh Engineering Kit Now Available in Store',
+      promo: '',
+      message: 'A brand-new production architecture kit has just been added to the V Royals Studio Store — complete with hardened PostgreSQL schema, setup documentation, and instant Vault unlock.\n\nTake a look inside the store before launch pricing ends.',
+      ctaLabel: 'View New Release →',
+      ctaUrl: '/projects.html',
+    },
+  };
+
+  async function loadBroadcastOverview() {
+    try {
+      const resp = await fetch('/api/admin/broadcast/overview');
+      if (!resp.ok) return;
+      broadcastData = await resp.json();
+      renderBroadcastStats();
+      populateBroadcastCoupons();
+      renderBroadcastHistory();
+      renderBroadcastPreview();
+    } catch (e) {}
+  }
+
+  function renderBroadcastStats() {
+    const s = broadcastData.stats || {};
+    const grid = document.getElementById('broadcast-kpi-grid');
+    if (grid) {
+      const cards = [
+        { label: 'Active Subscribers', val: String(s.subscribed_all || 0), sub: `Out of ${s.total_active_users || 0} active accounts`, accent: true },
+        { label: 'Unsubscribed (Suppressed)', val: String(s.unsubscribed_count || 0), sub: 'Strictly excluded from promos' },
+        { label: 'Subscribed Clients', val: String(s.clients_subscribed || 0), sub: 'Registered client accounts' },
+        { label: 'Subscribed Buyers', val: String(s.buyers_subscribed || 0), sub: `Prospects: ${s.non_buyers_subscribed || 0}` },
+      ];
+      grid.innerHTML = cards.map(c => `
+        <div class="kpi-card">
+          <span class="kpi-label">${esc()(c.label)}</span>
+          <span class="kpi-val ${c.accent ? 'text-accent' : ''}">${esc()(c.val)}</span>
+          <span class="kpi-sub">${esc()(c.sub)}</span>
+        </div>`).join('');
+    }
+    updateAudienceTargetCount();
+  }
+
+  function getSelectedAudienceCount() {
+    const s = broadcastData.stats || {};
+    const aud = document.getElementById('bc-audience')?.value || 'all_subscribed';
+    if (aud === 'clients_only') return s.clients_subscribed || 0;
+    if (aud === 'buyers_only') return s.buyers_subscribed || 0;
+    if (aud === 'non_buyers_only') return s.non_buyers_subscribed || 0;
+    return s.subscribed_all || 0;
+  }
+
+  function updateAudienceTargetCount() {
+    const el = document.getElementById('bc-target-preview');
+    if (!el) return;
+    const target = getSelectedAudienceCount();
+    const skipped = (broadcastData.stats || {}).unsubscribed_count || 0;
+    el.textContent = `Will deliver to ${target} subscribed user(s) · ${skipped} unsubscribed suppressed`;
+  }
+
+  function populateBroadcastCoupons() {
+    const sel = document.getElementById('bc-coupon-select');
+    if (!sel) return;
+    const curVal = sel.value;
+    const coupons = broadcastData.coupons || [];
+    sel.innerHTML = '<option value="">-- No Promo Code --</option>' + coupons.map(c => {
+      const disc = c.discount_type === 'percent' ? `${c.discount_value}% OFF` : `${currencySymbol}${c.discount_value} OFF`;
+      return `<option value="${esc()(c.code)}">${esc()(c.code)} (${esc()(disc)})</option>`;
+    }).join('');
+    if (curVal && coupons.some(c => c.code === curVal)) sel.value = curVal;
+  }
+
+  function applyBroadcastPreset(key) {
+    const p = BROADCAST_PRESETS[key];
+    if (!p) return;
+    document.getElementById('bc-type').value = p.type;
+    document.getElementById('bc-subject').value = p.subject;
+    document.getElementById('bc-headline').value = p.headline;
+    document.getElementById('bc-message').value = p.message;
+    document.getElementById('bc-cta-label').value = p.ctaLabel;
+    document.getElementById('bc-cta-url').value = p.ctaUrl;
+    const firstCoupon = (broadcastData.coupons || [])[0];
+    const promoCode = p.promo === 'FIRST_ACTIVE' ? (firstCoupon ? firstCoupon.code : '') : p.promo;
+    document.getElementById('bc-promo-code').value = promoCode;
+    const sel = document.getElementById('bc-coupon-select');
+    if (sel) sel.value = promoCode || '';
+    renderBroadcastPreview();
+  }
+
+  function renderBroadcastPreview() {
+    const box = document.getElementById('bc-live-preview');
+    if (!box) return;
+    const typeMap = {
+      feature_update: 'New Feature Release',
+      promo_offer: 'Exclusive Member Offer',
+      product_launch: 'New Vault Release',
+      announcement: 'Studio Update',
+    };
+    const ctype = document.getElementById('bc-type')?.value || 'announcement';
+    const headline = document.getElementById('bc-headline')?.value.trim() || 'V Royals Studio Update';
+    const rawMsg = document.getElementById('bc-message')?.value.trim() || 'Your feature update or promo announcement preview will appear here...';
+    const promoCode = (document.getElementById('bc-promo-code')?.value || '').trim().toUpperCase();
+    const ctaLabel = document.getElementById('bc-cta-label')?.value.trim();
+    const couponMatch = (broadcastData.coupons || []).find(c => (c.code || '').toUpperCase() === promoCode);
+    const discLabel = couponMatch
+      ? (couponMatch.discount_type === 'percent' ? `${couponMatch.discount_value}% OFF` : `${currencySymbol}${couponMatch.discount_value} OFF`)
+      : '';
+
+    const msgParas = rawMsg.split(/\n\n+/).map(p => `<p style="margin:0 0 10px;">${esc()(p).replace(/\n/g, '<br>')}</p>`).join('');
+    const promoBlock = promoCode ? `
+      <div style="margin:14px 0;padding:12px 14px;background:#141420;border:1px solid rgba(245,197,24,0.45);border-radius:12px;text-align:center;">
+        <div style="font-size:10px;letter-spacing:0.18em;text-transform:uppercase;color:#8a8a9a;">Exclusive Promo Code</div>
+        <div style="font-family:var(--font-mono);font-size:1.2rem;font-weight:700;letter-spacing:0.15em;color:#f5c518;margin-top:4px;">${esc()(promoCode)}</div>
+        ${discLabel ? `<div style="font-size:0.78rem;color:#22c55e;font-weight:700;margin-top:3px;">${esc()(discLabel)}</div>` : ''}
+      </div>` : '';
+    const ctaBlock = ctaLabel ? `
+      <div style="text-align:center;margin:16px 0 4px;">
+        <span style="display:inline-block;background:linear-gradient(135deg,#f5c518 0%,#ff6b2c 100%);color:#050508;font-weight:700;padding:9px 20px;border-radius:999px;font-size:0.8rem;">${esc()(ctaLabel)}</span>
+      </div>` : '';
+
+    box.innerHTML = `
+      <div style="height:3px;background:linear-gradient(90deg,#f5c518,#ff6b2c);"></div>
+      <div style="padding:1.35rem 1.25rem;background:#0d0d14;">
+        <div style="text-align:center;margin-bottom:1rem;">
+          <div style="font-size:0.95rem;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;">V <span style="color:#f5c518;">Royals</span> Studio</div>
+          <div style="font-size:0.65rem;letter-spacing:0.2em;text-transform:uppercase;color:#8a8a9a;margin-top:3px;">${esc()(typeMap[ctype] || 'Studio Update')}</div>
+        </div>
+        <h4 style="margin:0 0 10px;font-size:1.05rem;">${esc()(headline)}</h4>
+        <div style="font-size:0.82rem;line-height:1.6;color:#c7c7d1;">
+          <p style="margin:0 0 10px;">Hi Member,</p>
+          ${msgParas}
+          ${promoBlock}
+        </div>
+        ${ctaBlock}
+        <div style="height:1px;background:rgba(255,255,255,0.08);margin:16px 0 12px;"></div>
+        <div style="text-align:center;font-size:0.7rem;color:#6c6c7c;line-height:1.55;">
+          You received this email because you are subscribed to V Royals Studio updates.<br>
+          Support Instagram: <span style="color:#f5c518;">@veerapandi_cybersecurity</span><br>
+          <span style="text-decoration:underline;">Manage Email Preferences</span> · <span style="color:#f5c518;text-decoration:underline;">Unsubscribe</span>
+        </div>
+      </div>`;
+  }
+
+  function renderBroadcastHistory() {
+    const tbody = document.getElementById('broadcast-history-tbody');
+    if (!tbody) return;
+    const rows = broadcastData.campaigns || [];
+    tbody.innerHTML = rows.length ? rows.map(c => `
+      <tr>
+        <td class="mono" style="font-size:0.75rem;">${c.created_at ? new Date(c.created_at).toLocaleString() : '-'}</td>
+        <td><span class="badge badge-gold">${esc()((c.campaign_type || '').replace('_', ' ').toUpperCase())}</span></td>
+        <td>
+          <div style="font-weight:600;">${esc()(c.subject)}</div>
+          <div style="font-size:0.75rem;color:var(--muted);">${esc()(c.headline)}</div>
+        </td>
+        <td>${c.promo_code ? `<span class="badge badge-green">${esc()(c.promo_code)}</span>` : '<span style="color:var(--muted);">-</span>'}</td>
+        <td><span class="badge badge-muted">${esc()(c.audience_filter)}</span></td>
+        <td>
+          <span class="badge badge-green">${c.sent_count}/${c.target_count} sent</span>
+          ${c.failed_count ? `<span class="badge badge-red">${c.failed_count} failed</span>` : ''}
+          <div style="font-size:0.72rem;color:var(--muted);margin-top:0.2rem;">${c.skipped_unsubscribed} unsubscribed skipped</div>
+        </td>
+      </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No broadcast campaigns sent yet.</td></tr>';
+  }
+
+  function readBroadcastPayload() {
+    return {
+      campaign_type: document.getElementById('bc-type').value,
+      audience_filter: document.getElementById('bc-audience').value,
+      subject: document.getElementById('bc-subject').value.trim(),
+      headline: document.getElementById('bc-headline').value.trim(),
+      promo_code: document.getElementById('bc-promo-code').value.trim().toUpperCase(),
+      message: document.getElementById('bc-message').value.trim(),
+      cta_label: document.getElementById('bc-cta-label').value.trim(),
+      cta_url: document.getElementById('bc-cta-url').value.trim(),
+    };
+  }
+
   // ── FORM SUBMISSIONS & LISTENERS ──
   function bindConsoleEvents() {
     document.querySelectorAll('.console-tab-btn').forEach(btn => {
@@ -1129,6 +1330,79 @@
         loadUsers();
       } else toast(d.error || 'Account creation failed', 'error');
     });
+
+    // Email Broadcast Studio bindings
+    ['bc-type', 'bc-subject', 'bc-headline', 'bc-promo-code', 'bc-message', 'bc-cta-label', 'bc-cta-url'].forEach(id => {
+      document.getElementById(id)?.addEventListener('input', renderBroadcastPreview);
+      document.getElementById(id)?.addEventListener('change', renderBroadcastPreview);
+    });
+    document.getElementById('bc-audience')?.addEventListener('change', updateAudienceTargetCount);
+    document.getElementById('bc-coupon-select')?.addEventListener('change', e => {
+      document.getElementById('bc-promo-code').value = e.target.value || '';
+      renderBroadcastPreview();
+    });
+
+    document.getElementById('bc-test-btn')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      const msgEl = document.getElementById('bc-result-msg');
+      btn.disabled = true;
+      btn.textContent = 'Sending test...';
+      if (msgEl) { msgEl.textContent = ''; }
+      try {
+        const r = await fetch('/api/admin/broadcast/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(readBroadcastPayload())
+        });
+        const d = await r.json();
+        toast(r.ok ? d.message : (d.error || 'Test send failed'), r.ok ? 'success' : 'error');
+        if (msgEl) {
+          msgEl.textContent = r.ok ? d.message : (d.error || 'Test send failed');
+          msgEl.style.color = r.ok ? 'var(--green)' : '#f87171';
+        }
+        loadEmailLogs();
+      } catch (err) {
+        toast('Network error while sending test.', 'error');
+      }
+      btn.disabled = false;
+      btn.textContent = 'Send Test to My Email';
+    });
+
+    document.getElementById('broadcast-form')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const payload = readBroadcastPayload();
+      const target = getSelectedAudienceCount();
+      if (!confirm(`Send "${payload.subject}" to ${target} subscribed member(s)? Unsubscribed users are automatically excluded.`)) {
+        return;
+      }
+      const btn = document.getElementById('bc-send-btn');
+      const msgEl = document.getElementById('bc-result-msg');
+      btn.disabled = true;
+      btn.textContent = 'Broadcasting...';
+      if (msgEl) { msgEl.textContent = 'Dispatching compliant emails...'; msgEl.style.color = 'var(--muted)'; }
+      try {
+        const r = await fetch('/api/admin/broadcast/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const d = await r.json();
+        if (r.ok && d.success) {
+          toast(d.message || 'Broadcast sent!', 'success');
+          if (msgEl) { msgEl.textContent = d.message; msgEl.style.color = 'var(--green)'; }
+          loadBroadcastOverview();
+          loadEmailLogs();
+          loadAuditLogs();
+        } else {
+          toast(d.error || 'Broadcast failed', 'error');
+          if (msgEl) { msgEl.textContent = d.error || 'Broadcast failed'; msgEl.style.color = '#f87171'; }
+        }
+      } catch (err) {
+        toast('Network error during broadcast.', 'error');
+      }
+      btn.disabled = false;
+      btn.textContent = 'Broadcast to Subscribed Users →';
+    });
   }
 
   window.ConsoleApp = {
@@ -1143,6 +1417,7 @@
     runSmtpTest,
     checkDbHealth,
     clearServerCache,
+    applyBroadcastPreset,
   };
 
   window.addEventListener('DOMContentLoaded', initConsole);

@@ -83,6 +83,7 @@
       <div class="segmented-control">
         <button type="button" class="seg-btn active" data-vtab="items">Unlocked Projects</button>
         <button type="button" class="seg-btn" data-vtab="orders">Order Receipts</button>
+        <button type="button" class="seg-btn" data-vtab="prefs">Email Preferences</button>
       </div>
       <input type="text" id="vault-search" class="vr-input" placeholder="Filter your vault..." style="max-width:280px;border-radius:999px;padding:0.55rem 1rem;"/>
     </div>
@@ -115,6 +116,25 @@
             <tr><td colspan="6" style="text-align:center;color:var(--muted);">Loading order history...</td></tr>
           </tbody>
         </table>
+      </div>
+    </div>
+
+    <div id="vault-panel-prefs" class="vault-tab-panel">
+      <div class="v-card" style="max-width:640px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;margin-bottom:1rem;">
+          <div>
+            <span class="badge badge-gold" style="margin-bottom:0.65rem;">Communication Settings</span>
+            <h3 style="margin:0;">Feature Releases &amp; Promo Emails</h3>
+          </div>
+          <span id="pref-status-badge" class="badge badge-muted">Loading...</span>
+        </div>
+        <p style="font-size:0.9rem;color:var(--muted);margin-bottom:1.25rem;line-height:1.65;">
+          Choose whether <strong id="pref-user-email" style="color:var(--text);">your account</strong> receives new feature announcements, digital kit releases, and exclusive promo codes.
+        </p>
+        <div style="display:flex;align-items:center;gap:0.85rem;flex-wrap:wrap;">
+          <button type="button" id="pref-toggle-btn" class="btn btn-primary btn-sm" disabled>Loading...</button>
+          <span style="font-size:0.78rem;color:var(--muted);">Security OTPs &amp; payment invoices always remain active.</span>
+        </div>
       </div>
     </div>
   </div>
@@ -306,9 +326,70 @@
     renderVaultItems(filtered);
   });
 
+  async function loadEmailPref() {
+    const badge = document.getElementById('pref-status-badge');
+    const btn = document.getElementById('pref-toggle-btn');
+    const emailEl = document.getElementById('pref-user-email');
+    if (!badge || !btn) return;
+    try {
+      const resp = await fetch('/api/user/status');
+      const u = await resp.json();
+      if (!u.logged_in) return;
+      if (emailEl && u.email) emailEl.textContent = u.email;
+      const isSub = u.email_subscribed !== false;
+      renderPrefState(isSub);
+    } catch (e) {}
+  }
+
+  function renderPrefState(isSub) {
+    const badge = document.getElementById('pref-status-badge');
+    const btn = document.getElementById('pref-toggle-btn');
+    if (!badge || !btn) return;
+    btn.disabled = false;
+    btn.dataset.subscribed = isSub ? '1' : '0';
+    if (isSub) {
+      badge.className = 'badge badge-green';
+      badge.textContent = 'SUBSCRIBED';
+      btn.className = 'btn btn-ghost btn-sm';
+      btn.textContent = 'Unsubscribe from Promo Emails';
+    } else {
+      badge.className = 'badge badge-muted';
+      badge.textContent = 'UNSUBSCRIBED';
+      btn.className = 'btn btn-primary btn-sm';
+      btn.textContent = 'Subscribe to Updates & Promos';
+    }
+  }
+
+  document.getElementById('pref-toggle-btn')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    const currentlySub = btn.dataset.subscribed === '1';
+    const nextSub = !currentlySub;
+    btn.disabled = true;
+    btn.textContent = 'Saving...';
+    try {
+      const resp = await fetch('/api/user/email-preference', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscribed: nextSub })
+      });
+      const data = await resp.json();
+      if (resp.ok && data.success) {
+        renderPrefState(Boolean(data.email_subscribed));
+        window.VRoyals.showToast(data.message || 'Preferences updated!', 'success');
+      } else {
+        renderPrefState(currentlySub);
+        window.VRoyals.showToast(data.error || 'Could not update preference.', 'error');
+      }
+    } catch (err) {
+      renderPrefState(currentlySub);
+      window.VRoyals.showToast('Network error while saving preferences.', 'error');
+    }
+  });
+
   window.addEventListener('DOMContentLoaded', () => {
     loadMyReels();
     loadMyOrders();
+    loadEmailPref();
   });
 </script>
 </body>

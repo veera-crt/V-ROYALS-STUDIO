@@ -2,6 +2,7 @@ import html
 import os
 import smtplib
 import ssl
+import time
 from datetime import datetime
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -49,7 +50,7 @@ def _log_email(recipient, subject, email_type, status, error_message=None):
         pass
 
 
-def _wrap_html_email(title, subtitle, body_html, cta_label=None, cta_url=None, footer_note=None):
+def _wrap_html_email(title, subtitle, body_html, cta_label=None, cta_url=None, footer_note=None, extra_footer_html=None):
     year = datetime.now().year
     safe_title = html.escape(title)
     safe_sub = html.escape(subtitle)
@@ -63,6 +64,7 @@ def _wrap_html_email(title, subtitle, body_html, cta_label=None, cta_url=None, f
           </a>
         </div>"""
     note_html = html.escape(footer_note or "Automated notification from V Royals Studio.")
+    extra_footer = extra_footer_html or ""
     return f"""<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -84,6 +86,7 @@ def _wrap_html_email(title, subtitle, body_html, cta_label=None, cta_url=None, f
       <div style="height:1px;background:rgba(255,255,255,0.08);margin:32px 0 20px;"></div>
       <div style="text-align:center;font-size:12px;color:#5a5a6a;line-height:1.6;">
         {note_html}<br>
+        {extra_footer}
         © {year} V Royals Studio. All rights reserved.
       </div>
     </div>
@@ -92,7 +95,49 @@ def _wrap_html_email(title, subtitle, body_html, cta_label=None, cta_url=None, f
 </html>"""
 
 
-def send_email(recipient, subject, text_body, html_body=None, email_type="general", reply_to=None):
+def _open_smtp_connection(cfg):
+    """Establish and authenticate an SMTP connection (STARTTLS 587 with SSL 465 fallback)."""
+    context = ssl.create_default_context()
+
+    def _connect_ssl(port):
+        server = smtplib.SMTP_SSL(cfg["host"], port, timeout=20, context=context)
+        server.login(cfg["email"], cfg["password"])
+        return server
+
+    def _connect_starttls(port):
+        server = smtplib.SMTP(cfg["host"], port, timeout=20)
+        server.ehlo()
+        server.starttls(context=context)
+        server.ehlo()
+        server.login(cfg["email"], cfg["password"])
+        return server
+
+    if cfg["use_ssl"]:
+        return _connect_ssl(cfg["port"])
+    try:
+        return _connect_starttls(cfg["port"])
+    except (smtplib.SMTPServerDisconnected, TimeoutError, OSError):
+        return _connect_ssl(465)
+
+
+def _build_email_message(cfg, recipient, subject, text_body, html_body=None, reply_to=None, headers=None):
+    em = EmailMessage()
+    em["Subject"] = subject.strip()
+    em["From"] = formataddr((cfg["from_name"], cfg["email"]))
+    em["To"] = recipient.strip().lower()
+    if reply_to:
+        em["Reply-To"] = reply_to.strip().lower()
+    if headers:
+        for hk, hv in headers.items():
+            if hk and hv and is_safe_for_headers(str(hk)) and is_safe_for_headers(str(hv)):
+                em[str(hk)] = str(hv)
+    em.set_content(text_body)
+    if html_body:
+        em.add_alternative(html_body, subtype="html")
+    return em
+
+
+def send_email(recipient, subject, text_body, html_body=None, email_type="general", reply_to=None, headers=None):
     """Send transactional email securely and log delivery result."""
     if not is_valid_email(recipient):
         return False, "Invalid recipient email address"
@@ -106,41 +151,10 @@ def send_email(recipient, subject, text_body, html_body=None, email_type="genera
         _log_email(recipient, subject, email_type, "dev_mode", "SMTP credentials not configured")
         return False, "SMTP credentials not configured"
 
-    em = EmailMessage()
-    em["Subject"] = subject.strip()
-    em["From"] = formataddr((cfg["from_name"], cfg["email"]))
-    em["To"] = recipient.strip().lower()
-    if reply_to:
-        em["Reply-To"] = reply_to.strip().lower()
-
-    em.set_content(text_body)
-    if html_body:
-        em.add_alternative(html_body, subtype="html")
-
-    context = ssl.create_default_context()
-
-    def _send_via_ssl(host, port):
-        with smtplib.SMTP_SSL(host, port, timeout=20, context=context) as server:
-            server.login(cfg["email"], cfg["password"])
-            server.send_message(em)
-
-    def _send_via_starttls(host, port):
-        with smtplib.SMTP(host, port, timeout=20) as server:
-            server.ehlo()
-            server.starttls(context=context)
-            server.ehlo()
-            server.login(cfg["email"], cfg["password"])
-            server.send_message(em)
-
+    em = _build_email_message(cfg, recipient, subject, text_body, html_body=html_body, reply_to=reply_to, headers=headers)
     try:
-        if cfg["use_ssl"]:
-            _send_via_ssl(cfg["host"], cfg["port"])
-        else:
-            try:
-                _send_via_starttls(cfg["host"], cfg["port"])
-            except (smtplib.SMTPServerDisconnected, TimeoutError, OSError):
-                # Fallback to implicit SSL on port 465 if STARTTLS port 587 is dropped/blocked
-                _send_via_ssl(cfg["host"], 465)
+        with _open_smtp_connection(cfg) as server:
+            server.send_message(em)
         _log_email(recipient, subject, email_type, "sent")
         return True, None
     except Exception as e:
@@ -337,3 +351,189 @@ def send_test_email(recipient):
     body_html = "<p>Your V Royals Studio SMTP transport is configured and delivering transactional emails cleanly.</p>"
     html_body = _wrap_html_email("SMTP Test Successful", "System Diagnostics", body_html)
     return send_email(recipient, subject, text_body, html_body, email_type="smtp_test")
+
+
+CAMPAIGN_SUBTITLES = {
+    "feature_update": "New Feature Release",
+    "promo_offer": "Exclusive Member Offer",
+    "product_launch": "New Vault Release",
+    "announcement": "Studio Update",
+}
+
+
+def build_campaign_email(
+    recipient_name,
+    headline,
+    message,
+    unsubscribe_url,
+    preferences_url,
+    campaign_type="announcement",
+    cta_label=None,
+    cta_url=None,
+    promo_info=None,
+    instagram_url="https://www.instagram.com/veerapandi_cybersecurity/",
+):
+    """Build compliant HTML & plain-text bodies for studio feature & promo broadcasts."""
+    name_clean = (recipient_name or "there").strip() or "there"
+    safe_name = html.escape(name_clean)
+    subtitle = CAMPAIGN_SUBTITLES.get(campaign_type, "Studio Update")
+    ig_link = (instagram_url or "https://www.instagram.com/veerapandi_cybersecurity/").strip()
+
+    promo_text = ""
+    promo_html = ""
+    if promo_info and promo_info.get("code"):
+        code = str(promo_info["code"]).strip().upper()
+        disc = promo_info.get("discount_label") or ""
+        min_note = promo_info.get("min_note") or ""
+        promo_text = f"\nFeatured Promo Code: {code}" + (f" ({disc})" if disc else "") + (f" — {min_note}" if min_note else "") + "\n"
+        promo_html = f"""
+        <div style="margin:22px 0;padding:18px 20px;background:#141420;border:1px solid rgba(245,197,24,0.45);border-radius:16px;text-align:center;">
+          <div style="font-size:11px;letter-spacing:0.2em;text-transform:uppercase;color:#8a8a9a;margin-bottom:6px;">Exclusive Promo Code</div>
+          <div style="font-family:monospace;font-size:24px;font-weight:700;letter-spacing:0.18em;color:#f5c518;">{html.escape(code)}</div>
+          {f'<div style="font-size:14px;font-weight:700;color:#22c55e;margin-top:6px;">{html.escape(disc)}</div>' if disc else ''}
+          {f'<div style="font-size:12px;color:#8a8a9a;margin-top:4px;">{html.escape(min_note)}</div>' if min_note else ''}
+        </div>"""
+
+    paragraphs = [p.strip() for p in str(message or "").split("\n\n") if p.strip()]
+    msg_html = "".join(
+        f'<p style="margin:0 0 14px;">{html.escape(p).replace(chr(10), "<br>")}</p>'
+        for p in paragraphs
+    ) or f"<p>{html.escape(str(message or ''))}</p>"
+
+    body_html = f"""
+      <p style="margin:0 0 14px;">Hi {safe_name},</p>
+      {msg_html}
+      {promo_html}
+    """
+
+    extra_footer_html = f"""
+      <div style="margin:6px 0 8px;">
+        Support Instagram: <a href="{html.escape(ig_link, quote=True)}" style="color:#f5c518;text-decoration:none;">@veerapandi_cybersecurity</a>
+      </div>
+      <div style="margin:4px 0 10px;">
+        <a href="{html.escape(preferences_url, quote=True)}" style="color:#8a8a9a;text-decoration:underline;">Manage Email Preferences</a>
+        &nbsp;·&nbsp;
+        <a href="{html.escape(unsubscribe_url, quote=True)}" style="color:#f5c518;text-decoration:underline;">Unsubscribe</a>
+      </div>
+    """
+
+    html_body = _wrap_html_email(
+        headline or "V Royals Studio Update",
+        subtitle,
+        body_html,
+        cta_label=cta_label,
+        cta_url=cta_url,
+        footer_note="You received this email because you are subscribed to V Royals Studio product updates & offers.",
+        extra_footer_html=extra_footer_html,
+    )
+
+    cta_text = f"\n{cta_label}: {cta_url}\n" if (cta_label and cta_url) else ""
+    text_body = (
+        f"Hi {name_clean},\n\n"
+        f"{headline}\n\n"
+        f"{message}\n"
+        f"{promo_text}"
+        f"{cta_text}\n"
+        f"--- V Royals Studio · Support: {ig_link}\n"
+        f"You received this email because you are subscribed to V Royals Studio updates.\n"
+        f"Manage preferences: {preferences_url}\n"
+        f"Unsubscribe: {unsubscribe_url}\n"
+    )
+    return text_body, html_body
+
+
+def send_campaign_batch(
+    recipients,
+    subject,
+    headline,
+    message,
+    campaign_type="announcement",
+    cta_label=None,
+    cta_url=None,
+    promo_info=None,
+    preferences_url="",
+    instagram_url="https://www.instagram.com/veerapandi_cybersecurity/",
+):
+    """Send personalized compliant broadcast emails over a reused SMTP session."""
+    if not is_safe_for_headers(subject):
+        return 0, len(recipients), "Invalid characters in email subject"
+
+    cfg = _get_smtp_settings()
+    if not cfg["email"] or not cfg["password"]:
+        for rec in recipients:
+            _log_email(rec.get("email", ""), subject, f"campaign_{campaign_type}", "dev_mode", "SMTP credentials not configured")
+        return 0, len(recipients), "SMTP credentials not configured"
+
+    sent_count = 0
+    failed_count = 0
+    last_error = None
+    server = None
+
+    try:
+        server = _open_smtp_connection(cfg)
+        for idx, rec in enumerate(recipients):
+            email_addr = (rec.get("email") or "").strip().lower()
+            if not is_valid_email(email_addr):
+                failed_count += 1
+                _log_email(email_addr or "invalid", subject, f"campaign_{campaign_type}", "failed", "Invalid recipient email")
+                continue
+
+            unsub_url = rec["unsubscribe_url"]
+            one_click_url = rec["one_click_url"]
+            text_body, html_body = build_campaign_email(
+                recipient_name=rec.get("full_name"),
+                headline=headline,
+                message=message,
+                unsubscribe_url=unsub_url,
+                preferences_url=preferences_url,
+                campaign_type=campaign_type,
+                cta_label=cta_label,
+                cta_url=cta_url,
+                promo_info=promo_info,
+                instagram_url=instagram_url,
+            )
+            headers = {
+                "List-Unsubscribe": f"<{one_click_url}>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+                "Precedence": "bulk",
+            }
+            em = _build_email_message(cfg, email_addr, subject, text_body, html_body=html_body, headers=headers)
+
+            try:
+                server.send_message(em)
+                sent_count += 1
+                _log_email(email_addr, subject, f"campaign_{campaign_type}", "sent")
+            except (smtplib.SMTPServerDisconnected, smtplib.SMTPException, OSError) as send_err:
+                # Try one clean reconnect if server closed keepalive connection mid-batch
+                try:
+                    try:
+                        server.quit()
+                    except Exception:
+                        pass
+                    server = _open_smtp_connection(cfg)
+                    server.send_message(em)
+                    sent_count += 1
+                    _log_email(email_addr, subject, f"campaign_{campaign_type}", "sent")
+                except Exception as retry_err:
+                    failed_count += 1
+                    last_error = f"{type(retry_err).__name__}: {retry_err}"
+                    _log_email(email_addr, subject, f"campaign_{campaign_type}", "failed", last_error)
+
+            if idx + 1 < len(recipients):
+                time.sleep(0.05)
+    except Exception as conn_err:
+        last_error = f"{type(conn_err).__name__}: {conn_err}"
+        processed = sent_count + failed_count
+        remaining = max(0, len(recipients) - processed)
+        if remaining > 0:
+            failed_count += remaining
+            for rec in recipients[processed:]:
+                _log_email(rec.get("email", ""), subject, f"campaign_{campaign_type}", "failed", last_error)
+    finally:
+        if server is not None:
+            try:
+                server.quit()
+            except Exception:
+                pass
+
+    return sent_count, failed_count, last_error

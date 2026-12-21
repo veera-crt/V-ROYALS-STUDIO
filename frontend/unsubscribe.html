@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="csrf-token" content="{{ csrf_token() }}"/>
+  <title>Email Preferences — V Royals Studio</title>
+  <link rel="icon" type="image/png" href="assets/images/favicon.png"/>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=DM+Sans:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet"/>
+  <link rel="stylesheet" href="css/vroyals_theme.css"/>
+</head>
+<body class="auth-page">
+
+<nav id="main-nav">
+  <div class="nav-inner-wrap">
+    <a href="index.html" class="logo"><span class="logo-mark">V</span><span data-config="studio_name">V Royals Studio</span></a>
+    <a href="index.html" style="font-family:var(--font-mono);font-size:0.74rem;color:var(--accent);font-weight:700;text-transform:uppercase;letter-spacing:0.1em;">← Back Home</a>
+  </div>
+</nav>
+
+<div class="auth-card" style="max-width:500px;">
+  <div class="auth-header">
+    <span class="badge badge-gold" style="margin-bottom:0.85rem;">Email Preferences</span>
+    <h2 id="unsub-title">Manage Notifications</h2>
+    <p id="unsub-desc">Checking your subscription preference...</p>
+  </div>
+
+  <div id="unsub-alert" class="auth-alert"></div>
+
+  <div id="unsub-details" style="display:none;background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:16px;padding:1.15rem 1.25rem;margin-bottom:1.25rem;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.6rem;">
+      <span class="mono" style="font-size:0.75rem;color:var(--muted);">ACCOUNT</span>
+      <span id="unsub-email" style="font-weight:600;font-size:0.9rem;"></span>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+      <span class="mono" style="font-size:0.75rem;color:var(--muted);">PROMO &amp; FEATURE EMAILS</span>
+      <span id="unsub-status-badge" class="badge badge-gold">Checking...</span>
+    </div>
+  </div>
+
+  <div id="unsub-actions" style="display:none;flex-direction:column;gap:0.75rem;">
+    <button type="button" id="unsub-btn" class="btn btn-primary" style="width:100%;">Unsubscribe from Promotional Emails</button>
+    <button type="button" id="resub-btn" class="btn btn-ghost" style="width:100%;display:none;">Re-subscribe to Updates &amp; Promo Codes</button>
+  </div>
+
+  <div id="unsub-no-token" style="display:none;flex-direction:column;gap:0.85rem;">
+    <a href="my-reels.html" class="btn btn-primary" style="width:100%;text-align:center;">Manage in Client Vault →</a>
+    <a href="contact.html" class="btn btn-ghost" style="width:100%;text-align:center;">Contact Support on Instagram</a>
+  </div>
+
+  <p class="auth-footer-text" style="font-size:0.78rem;margin-top:1.35rem;line-height:1.6;">
+    Essential transactional emails (verification OTPs, password resets, payment invoices, and Vault delivery notices) remain active for account security.
+  </p>
+</div>
+
+<script src="js/shared.js"></script>
+<script>
+  (function () {
+    const params = new URLSearchParams(window.location.search);
+    const token = (params.get('token') || '').trim();
+    const titleEl = document.getElementById('unsub-title');
+    const descEl = document.getElementById('unsub-desc');
+    const alertEl = document.getElementById('unsub-alert');
+    const detailsBox = document.getElementById('unsub-details');
+    const actionsBox = document.getElementById('unsub-actions');
+    const noTokenBox = document.getElementById('unsub-no-token');
+    const emailEl = document.getElementById('unsub-email');
+    const badgeEl = document.getElementById('unsub-status-badge');
+    const unsubBtn = document.getElementById('unsub-btn');
+    const resubBtn = document.getElementById('resub-btn');
+
+    function showAlert(msg, type = 'error') {
+      alertEl.className = `auth-alert ${type}`;
+      alertEl.textContent = msg;
+    }
+
+    function applyState(data) {
+      detailsBox.style.display = 'block';
+      actionsBox.style.display = 'flex';
+      emailEl.textContent = data.masked_email || 'your account';
+      if (data.email_subscribed) {
+        badgeEl.className = 'badge badge-green';
+        badgeEl.textContent = 'SUBSCRIBED';
+        titleEl.textContent = 'Unsubscribe from Updates?';
+        descEl.textContent = 'Confirm below to stop receiving new feature announcements and promo code emails.';
+        unsubBtn.style.display = 'inline-flex';
+        resubBtn.style.display = 'none';
+      } else {
+        badgeEl.className = 'badge badge-muted';
+        badgeEl.textContent = 'UNSUBSCRIBED';
+        titleEl.textContent = "You're Unsubscribed";
+        descEl.textContent = 'You will no longer receive promotional or new feature announcement emails from V Royals Studio.';
+        unsubBtn.style.display = 'none';
+        resubBtn.style.display = 'inline-flex';
+      }
+    }
+
+    async function loadStatus() {
+      if (!token) {
+        titleEl.textContent = 'Manage Email Preferences';
+        descEl.textContent = 'Use the unsubscribe link from any V Royals Studio email, or sign in to update preferences in your Client Vault.';
+        noTokenBox.style.display = 'flex';
+        return;
+      }
+      try {
+        const resp = await fetch(`/api/unsubscribe/status?token=${encodeURIComponent(token)}`);
+        const data = await resp.json();
+        if (resp.ok && data.valid) {
+          applyState(data);
+        } else {
+          titleEl.textContent = 'Link Invalid or Expired';
+          descEl.textContent = 'Sign in to your Client Vault to manage your notification settings directly.';
+          showAlert(data.error || 'Invalid unsubscribe link.');
+          noTokenBox.style.display = 'flex';
+        }
+      } catch (e) {
+        showAlert('Network error while verifying preference link.');
+      }
+    }
+
+    unsubBtn.addEventListener('click', async () => {
+      unsubBtn.disabled = true;
+      unsubBtn.textContent = 'Updating...';
+      try {
+        const resp = await fetch('/api/unsubscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token })
+        });
+        const data = await resp.json();
+        if (resp.ok && data.success) {
+          applyState(data);
+          showAlert(data.message || 'Unsubscribed successfully.', 'success');
+        } else {
+          showAlert(data.error || 'Could not update preference.');
+        }
+      } catch (e) {
+        showAlert('Network error. Please try again.');
+      }
+      unsubBtn.disabled = false;
+      unsubBtn.textContent = 'Unsubscribe from Promotional Emails';
+    });
+
+    resubBtn.addEventListener('click', async () => {
+      resubBtn.disabled = true;
+      resubBtn.textContent = 'Updating...';
+      try {
+        const resp = await fetch('/api/resubscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token })
+        });
+        const data = await resp.json();
+        if (resp.ok && data.success) {
+          applyState(data);
+          showAlert(data.message || 'Re-subscribed successfully.', 'success');
+        } else {
+          showAlert(data.error || 'Could not update preference.');
+        }
+      } catch (e) {
+        showAlert('Network error. Please try again.');
+      }
+      resubBtn.disabled = false;
+      resubBtn.textContent = 'Re-subscribe to Updates & Promo Codes';
+    });
+
+    window.addEventListener('DOMContentLoaded', loadStatus);
+  })();
+</script>
+</body>
+</html>

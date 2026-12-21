@@ -267,12 +267,16 @@ CREATE TABLE IF NOT EXISTS users (
     is_admin BOOLEAN DEFAULT FALSE,
     role VARCHAR(20) NOT NULL DEFAULT 'user',
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    email_subscribed BOOLEAN NOT NULL DEFAULT TRUE,
+    email_unsubscribed_at TIMESTAMP,
     last_login_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE users
     ADD COLUMN IF NOT EXISTS role VARCHAR(20) NOT NULL DEFAULT 'user',
     ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS email_subscribed BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS email_unsubscribed_at TIMESTAMP,
     ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP;
 UPDATE users SET role = 'admin' WHERE is_admin = TRUE AND (role IS NULL OR role = 'user');
 
@@ -465,6 +469,21 @@ CREATE TABLE IF NOT EXISTS email_logs (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS email_campaigns (
+    id SERIAL PRIMARY KEY,
+    campaign_type VARCHAR(40) NOT NULL DEFAULT 'announcement',
+    subject VARCHAR(160) NOT NULL,
+    headline VARCHAR(200),
+    promo_code VARCHAR(50),
+    audience_filter VARCHAR(40) NOT NULL DEFAULT 'all_subscribed',
+    target_count INTEGER NOT NULL DEFAULT 0,
+    sent_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    skipped_unsubscribed INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
     id SERIAL PRIMARY KEY,
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -480,6 +499,8 @@ CREATE INDEX IF NOT EXISTS idx_user_reels_user_id ON user_reels(user_id);
 CREATE INDEX IF NOT EXISTS idx_inquiries_status_created ON contact_inquiries(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_email_logs_created ON email_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_email_campaigns_created ON email_campaigns(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_users_subscribed_active ON users(is_active, email_subscribed);
 """
 
 
@@ -495,7 +516,9 @@ def ensure_database_schema(seed_defaults=False):
             if not seed_defaults:
                 cur.execute(
                     "SELECT to_regclass('public.password_reset_tokens') IS NOT NULL "
+                    "AND to_regclass('public.email_campaigns') IS NOT NULL "
                     "AND to_regclass('public.site_configs') IS NOT NULL "
+                    "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='email_subscribed') "
                     "AND EXISTS(SELECT 1 FROM site_configs LIMIT 1)"
                 )
                 row = cur.fetchone()

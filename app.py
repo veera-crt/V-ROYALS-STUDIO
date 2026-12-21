@@ -4,6 +4,7 @@ import hmac
 import io
 import os
 import random
+import re
 import secrets
 import time
 import urllib.parse
@@ -46,6 +47,7 @@ from backend.database import (
 )
 from backend.mailer import (
     send_access_granted_email,
+    send_campaign_batch,
     send_contact_alert_email,
     send_contact_confirmation_email,
     send_inquiry_reply_email,
@@ -60,6 +62,7 @@ from backend.security import (
     contains_links,
     decrypt_id,
     encrypt_id,
+    generate_unsubscribe_token,
     get_client_ip,
     get_csrf_token,
     get_owner_admin_emails,
@@ -68,6 +71,7 @@ from backend.security import (
     is_same_origin_request,
     is_valid_email,
     log_audit,
+    mask_email,
     sanitize_csv_cell,
     validate_category,
     validate_inquiry_status,
@@ -76,6 +80,7 @@ from backend.security import (
     validate_price,
     validate_role,
     verify_csrf_token,
+    verify_unsubscribe_token,
 )
 from backend.youtube_api import YouTubeStats
 
@@ -232,6 +237,10 @@ def csrf_and_origin_guard():
         get_csrf_token()
 
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.path.startswith("/api/"):
+        # RFC 8058 One-Click Unsubscribe POSTs arrive from mail clients without browser cookies/CSRF;
+        # these endpoints enforce their own HMAC-signed token verification bound to user_id + email.
+        if request.path in ("/api/unsubscribe", "/api/resubscribe"):
+            return
         if not is_same_origin_request():
             return jsonify({"error": "Cross-origin request blocked."}), 403
         # Skip CSRF enforcement only if explicitly disabled in unit test fixture
@@ -247,7 +256,7 @@ def set_security_headers(response):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
 
-    if request.path.startswith("/api/") or request.path.endswith(".html") or request.path in ("/", "/admin", "/manager", "/my-reels"):
+    if request.path.startswith("/api/") or request.path.endswith(".html") or request.path in ("/", "/admin", "/manager", "/my-reels", "/unsubscribe"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
 
     csp_directives = [
@@ -298,7 +307,7 @@ def unauthorized():
 
 
 class User(UserMixin):
-    def __init__(self, id, email, full_name, avatar_url, role="user", is_active=True):
+    def __init__(self, id, email, full_name, avatar_url, role="user", is_active=True, email_subscribed=True):
         self.id = id
         self.email = email
         self.full_name = full_name
@@ -307,6 +316,7 @@ class User(UserMixin):
         self.is_admin = self.role == "admin"
         self.is_manager = self.role in ("manager", "admin")
         self._is_active = bool(is_active)
+        self.email_subscribed = bool(email_subscribed)
 
     @property
     def is_active(self):
@@ -319,6 +329,7 @@ def _user_from_row(u):
         role = "admin" if u.get("is_admin") else "user"
     elif u.get("is_admin") and role == "user":
         role = "admin"
+    sub_val = u.get("email_subscribed")
     return User(
         id=u["id"],
         email=u["email"],
@@ -326,6 +337,7 @@ def _user_from_row(u):
         avatar_url=u.get("avatar_url"),
         role=role,
         is_active=u.get("is_active", True),
+        email_subscribed=True if sub_val is None else bool(sub_val),
     )
 
 
@@ -435,6 +447,11 @@ def terms():
     return render_template("terms.html")
 
 
+@app.route("/unsubscribe")
+def unsubscribe_page():
+    return render_template("unsubscribe.html")
+
+
 @app.route("/<path:page>")
 def serve_any_page(page):
     if ".." in page or page.startswith(("/", ".")) or "\\" in page:
@@ -482,6 +499,7 @@ def user_status():
             "role": current_user.role,
             "is_admin": current_user.is_admin,
             "is_manager": current_user.is_manager,
+            "email_subscribed": current_user.email_subscribed,
             "csrf_token": token,
         })
     return jsonify({"logged_in": False, "role": "guest", "is_admin": False, "is_manager": False, "csrf_token": token})
@@ -537,14 +555,16 @@ def api_signup():
     password_hash = generate_password_hash(password)
     is_owner_admin = email in get_owner_admin_emails()
     role = "admin" if is_owner_admin else "user"
+    raw_sub = data.get("email_subscribed", True)
+    email_subscribed = str(raw_sub).lower() not in ("false", "0", "no", "off") if raw_sub is not None else True
 
     user_row = execute_returning(
         """
-        INSERT INTO users (email, full_name, password_hash, is_admin, role, is_active, last_login_at)
-        VALUES (%s, %s, %s, %s, %s, TRUE, CURRENT_TIMESTAMP)
+        INSERT INTO users (email, full_name, password_hash, is_admin, role, is_active, email_subscribed, email_unsubscribed_at, last_login_at)
+        VALUES (%s, %s, %s, %s, %s, TRUE, %s, CASE WHEN %s THEN NULL ELSE CURRENT_TIMESTAMP END, CURRENT_TIMESTAMP)
         RETURNING *
         """,
-        (email, full_name, password_hash, is_owner_admin, role),
+        (email, full_name, password_hash, is_owner_admin, role, email_subscribed, email_subscribed),
     )
     if not user_row:
         return err_resp("Unable to create account right now.", 500)
@@ -2172,6 +2192,8 @@ def admin_users():
         SELECT id, email, full_name, avatar_url,
                COALESCE(role, CASE WHEN is_admin THEN 'admin' ELSE 'user' END) AS role,
                COALESCE(is_active, TRUE) AS is_active,
+               COALESCE(email_subscribed, TRUE) AS email_subscribed,
+               email_unsubscribed_at,
                last_login_at, created_at
         FROM users
         ORDER BY created_at DESC
@@ -2186,6 +2208,8 @@ def admin_users():
             "avatar_url": r.get("avatar_url") or "",
             "role": r["role"],
             "is_active": bool(r["is_active"]),
+            "email_subscribed": bool(r.get("email_subscribed", True)),
+            "email_unsubscribed_at": r["email_unsubscribed_at"].isoformat() if r.get("email_unsubscribed_at") else None,
             "last_login_at": r["last_login_at"].isoformat() if r.get("last_login_at") else None,
             "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
         }
@@ -2824,6 +2848,448 @@ def admin_clear_cache():
     db_cache.clear()
     log_audit(current_user, "cache_cleared", "system")
     return jsonify({"success": True, "message": "Server cache cleared."})
+
+
+# ── USER EMAIL PREFERENCES & COMPLIANT ONE-CLICK UNSUBSCRIBE ──
+def _extract_unsub_token():
+    tok = request.args.get("token")
+    if not tok and request.is_json:
+        payload = request.get_json(silent=True) or {}
+        if isinstance(payload, dict):
+            tok = payload.get("token")
+    if not tok:
+        tok = request.form.get("token")
+    return tok.strip() if isinstance(tok, str) and tok.strip() else None
+
+
+def _lookup_unsub_user(token):
+    uid, email = verify_unsubscribe_token(token)
+    if not uid or not email:
+        return None
+    return execute_query(
+        """
+        SELECT id, email, full_name,
+               COALESCE(email_subscribed, TRUE) AS email_subscribed,
+               email_unsubscribed_at
+        FROM users
+        WHERE id = %s AND LOWER(email) = %s
+        """,
+        (uid, email),
+        fetch_one=True,
+    )
+
+
+@app.route("/api/unsubscribe/status")
+@rate_limit(limit=30, period=60)
+def unsubscribe_status():
+    token = _extract_unsub_token()
+    row = _lookup_unsub_user(token) if token else None
+    if not row:
+        return jsonify({"valid": False, "error": "Invalid or expired unsubscribe link."}), 400
+    return jsonify({
+        "valid": True,
+        "masked_email": mask_email(row["email"]),
+        "email_subscribed": bool(row["email_subscribed"]),
+        "unsubscribed_at": row["email_unsubscribed_at"].isoformat() if row.get("email_unsubscribed_at") else None,
+    })
+
+
+@app.route("/api/unsubscribe", methods=["POST"])
+@rate_limit(limit=30, period=60)
+def api_unsubscribe():
+    token = _extract_unsub_token()
+    row = _lookup_unsub_user(token) if token else None
+    if not row:
+        return jsonify({"error": "Invalid or expired unsubscribe token."}), 400
+
+    execute_query(
+        """
+        UPDATE users
+        SET email_subscribed = FALSE,
+            email_unsubscribed_at = COALESCE(email_unsubscribed_at, CURRENT_TIMESTAMP)
+        WHERE id = %s
+        """,
+        (row["id"],),
+    )
+    log_audit(None, "email_unsubscribed", "user", row["id"], f"One-click/link unsubscribe: {row['email']}")
+    return jsonify({
+        "success": True,
+        "email_subscribed": False,
+        "masked_email": mask_email(row["email"]),
+        "message": "You have been unsubscribed from V Royals Studio feature updates & promo emails.",
+    })
+
+
+@app.route("/api/resubscribe", methods=["POST"])
+@rate_limit(limit=15, period=60)
+def api_resubscribe():
+    token = _extract_unsub_token()
+    row = _lookup_unsub_user(token) if token else None
+    if not row:
+        return jsonify({"error": "Invalid or expired preference token."}), 400
+
+    execute_query(
+        "UPDATE users SET email_subscribed = TRUE, email_unsubscribed_at = NULL WHERE id = %s",
+        (row["id"],),
+    )
+    log_audit(None, "email_resubscribed", "user", row["id"], f"Re-subscribed via preference page: {row['email']}")
+    return jsonify({
+        "success": True,
+        "email_subscribed": True,
+        "masked_email": mask_email(row["email"]),
+        "message": "You are subscribed again to V Royals Studio updates & exclusive promo codes.",
+    })
+
+
+@app.route("/api/user/email-preference", methods=["POST"])
+@login_required
+@rate_limit(limit=15, period=60)
+def api_user_email_preference():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict) or "subscribed" not in data:
+        return jsonify({"error": "Missing subscription preference flag."}), 400
+
+    subscribed = bool(data.get("subscribed"))
+    if isinstance(data.get("subscribed"), str):
+        subscribed = data["subscribed"].strip().lower() in ("true", "1", "yes", "on")
+
+    execute_query(
+        """
+        UPDATE users
+        SET email_subscribed = %s,
+            email_unsubscribed_at = CASE WHEN %s THEN NULL ELSE CURRENT_TIMESTAMP END
+        WHERE id = %s
+        """,
+        (subscribed, subscribed, current_user.id),
+    )
+    log_audit(
+        current_user,
+        "email_preference_updated",
+        "user",
+        current_user.id,
+        "Subscribed to updates" if subscribed else "Unsubscribed from promotional emails",
+    )
+    return jsonify({
+        "success": True,
+        "email_subscribed": subscribed,
+        "message": "Subscribed to product updates & promo offers." if subscribed else "Unsubscribed from promotional emails. Essential OTP & invoice emails remain active.",
+    })
+
+
+# ── ADMIN EMAIL BROADCASTS (FEATURE UPDATES & PROMO CODES) ──
+ALLOWED_CAMPAIGN_TYPES = {"feature_update", "promo_offer", "product_launch", "announcement"}
+ALLOWED_AUDIENCE_FILTERS = {
+    "all_subscribed": "COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = TRUE",
+    "clients_only": "COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = TRUE AND COALESCE(role, 'user') = 'user'",
+    "buyers_only": (
+        "COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = TRUE "
+        "AND EXISTS (SELECT 1 FROM payments p WHERE p.user_id = users.id AND p.status IN ('captured', 'manual'))"
+    ),
+    "non_buyers_only": (
+        "COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = TRUE "
+        "AND COALESCE(role, 'user') = 'user' "
+        "AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.user_id = users.id AND p.status IN ('captured', 'manual'))"
+    ),
+}
+
+
+def _public_base_url():
+    root = (request.url_root or "").rstrip("/")
+    if not root:
+        root = (os.getenv("FRONTEND_URL") or "https://vroyalstudio.vercel.app").rstrip("/")
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+    if (is_prod or forwarded_proto == "https") and root.startswith("http://"):
+        root = "https://" + root[len("http://"):]
+    return root
+
+
+def _resolve_promo_info(promo_code_raw, currency="₹"):
+    code = clean_text(promo_code_raw, max_len=50)
+    if not code:
+        return None
+    code_up = code.upper().strip()
+    if not re.match(r"^[A-Z0-9_-]{2,40}$", code_up):
+        raise ValueError("Promo code can only contain letters, numbers, dashes, or underscores.")
+
+    coupon = execute_query(
+        "SELECT code, discount_type, discount_value, min_order_amount, expires_at, is_active FROM coupons WHERE UPPER(code) = %s",
+        (code_up,),
+        fetch_one=True,
+    )
+    if coupon:
+        dtype = coupon.get("discount_type") or "percent"
+        dval = float(coupon.get("discount_value") or 0)
+        disc_label = f"{int(dval) if dval.is_integer() else dval}% OFF" if dtype == "percent" else f"{currency}{dval:.0f} OFF"
+        min_amt = float(coupon.get("min_order_amount") or 0)
+        notes = []
+        if min_amt > 0:
+            notes.append(f"Valid on orders above {currency}{min_amt:.0f}")
+        if coupon.get("expires_at"):
+            notes.append(f"Expires {coupon['expires_at'].strftime('%b %d, %Y')}")
+        return {
+            "code": coupon["code"],
+            "discount_label": disc_label,
+            "min_note": " · ".join(notes),
+        }
+    return {"code": code_up, "discount_label": "", "min_note": "Apply at Store Checkout"}
+
+
+def _prepare_campaign_payload(data, currency="₹"):
+    if not isinstance(data, dict):
+        return None, "Invalid broadcast payload."
+
+    ctype = (data.get("campaign_type") or "announcement").strip().lower()
+    if ctype not in ALLOWED_CAMPAIGN_TYPES:
+        ctype = "announcement"
+
+    audience = (data.get("audience_filter") or "all_subscribed").strip().lower()
+    if audience not in ALLOWED_AUDIENCE_FILTERS:
+        return None, "Invalid audience segment."
+
+    subject = clean_text(data.get("subject"), max_len=140)
+    if not subject or len(subject) < 3 or not is_safe_for_headers(subject):
+        return None, "Email subject must be 3–140 safe characters."
+
+    headline = clean_text(data.get("headline"), max_len=160) or subject
+    message = clean_text(data.get("message"), max_len=5000, allow_newlines=True)
+    if not message or len(message) < 10:
+        return None, "Email body must be at least 10 characters."
+
+    try:
+        promo_info = _resolve_promo_info(data.get("promo_code"), currency=currency)
+    except ValueError as ve:
+        return None, str(ve)
+
+    base_url = _public_base_url()
+    cta_label = clean_text(data.get("cta_label"), max_len=48) or None
+    cta_url_raw = (data.get("cta_url") or "").strip()
+    cta_url = None
+    if cta_label and cta_url_raw:
+        normalized = cta_url_raw
+        if not normalized.startswith(("http://", "https://", "/")):
+            normalized = "/" + normalized.lstrip("./")
+        if not is_safe_url(normalized, allow_relative=True):
+            return None, "CTA link must be a valid relative path or http(s) URL."
+        cta_url = normalized if normalized.startswith(("http://", "https://")) else f"{base_url}{normalized}"
+
+    return {
+        "campaign_type": ctype,
+        "audience_filter": audience,
+        "subject": subject,
+        "headline": headline,
+        "message": message,
+        "promo_info": promo_info,
+        "cta_label": cta_label if cta_url else None,
+        "cta_url": cta_url,
+    }, None
+
+
+def _build_recipient_entry(row, base_url):
+    token = generate_unsubscribe_token(row["id"], row["email"])
+    return {
+        "id": row["id"],
+        "email": row["email"],
+        "full_name": row.get("full_name") or "there",
+        "unsubscribe_url": f"{base_url}/unsubscribe?token={token}",
+        "one_click_url": f"{base_url}/api/unsubscribe?token={token}",
+    }
+
+
+@app.route("/api/admin/broadcast/overview")
+@login_required
+@admin_required
+def admin_broadcast_overview():
+    stats = execute_query(
+        """
+        SELECT
+            COUNT(*) FILTER (WHERE COALESCE(is_active, TRUE) = TRUE) AS total_active_users,
+            COUNT(*) FILTER (WHERE COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = TRUE) AS subscribed_all,
+            COUNT(*) FILTER (WHERE COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = FALSE) AS unsubscribed_count,
+            COUNT(*) FILTER (WHERE COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = TRUE AND COALESCE(role, 'user') = 'user') AS clients_subscribed,
+            COUNT(*) FILTER (
+                WHERE COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = TRUE
+                AND EXISTS (SELECT 1 FROM payments p WHERE p.user_id = users.id AND p.status IN ('captured', 'manual'))
+            ) AS buyers_subscribed,
+            COUNT(*) FILTER (
+                WHERE COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = TRUE
+                AND COALESCE(role, 'user') = 'user'
+                AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.user_id = users.id AND p.status IN ('captured', 'manual'))
+            ) AS non_buyers_subscribed
+        FROM users
+        """,
+        fetch_one=True,
+    ) or {}
+
+    campaigns = execute_query(
+        """
+        SELECT c.*, u.email AS creator_email
+        FROM email_campaigns c
+        LEFT JOIN users u ON c.created_by = u.id
+        ORDER BY c.created_at DESC
+        LIMIT 30
+        """,
+        fetch=True,
+    ) or []
+
+    coupons = execute_query(
+        """
+        SELECT code, discount_type, discount_value, min_order_amount, expires_at
+        FROM coupons
+        WHERE is_active = TRUE AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+        ORDER BY created_at DESC
+        """,
+        fetch=True,
+    ) or []
+
+    return jsonify({
+        "stats": {k: int(v or 0) for k, v in stats.items()},
+        "coupons": [
+            {
+                "code": cp["code"],
+                "discount_type": cp["discount_type"],
+                "discount_value": float(cp["discount_value"]),
+                "min_order_amount": float(cp.get("min_order_amount") or 0),
+                "expires_at": cp["expires_at"].isoformat() if cp.get("expires_at") else None,
+            }
+            for cp in coupons
+        ],
+        "campaigns": [
+            {
+                "id": c["id"],
+                "campaign_type": c["campaign_type"],
+                "subject": c["subject"],
+                "headline": c.get("headline") or "",
+                "promo_code": c.get("promo_code") or "",
+                "audience_filter": c["audience_filter"],
+                "target_count": int(c.get("target_count") or 0),
+                "sent_count": int(c.get("sent_count") or 0),
+                "failed_count": int(c.get("failed_count") or 0),
+                "skipped_unsubscribed": int(c.get("skipped_unsubscribed") or 0),
+                "creator_email": c.get("creator_email") or "",
+                "created_at": c["created_at"].isoformat() if c.get("created_at") else None,
+            }
+            for c in campaigns
+        ],
+    })
+
+
+@app.route("/api/admin/broadcast/test", methods=["POST"])
+@login_required
+@admin_required
+@rate_limit(limit=10, period=120)
+def admin_broadcast_test():
+    cfg = get_site_configs(public_only=True)
+    payload, err = _prepare_campaign_payload(request.get_json(silent=True) or {}, currency=cfg.get("currency_symbol", "₹"))
+    if err:
+        return jsonify({"error": err}), 400
+
+    base_url = _public_base_url()
+    recipient = _build_recipient_entry(
+        {"id": current_user.id, "email": current_user.email, "full_name": current_user.full_name},
+        base_url,
+    )
+    sent_count, failed_count, send_err = send_campaign_batch(
+        recipients=[recipient],
+        subject=f"[TEST] {payload['subject']}",
+        headline=payload["headline"],
+        message=payload["message"],
+        campaign_type=payload["campaign_type"],
+        cta_label=payload["cta_label"],
+        cta_url=payload["cta_url"],
+        promo_info=payload["promo_info"],
+        preferences_url=f"{base_url}/my-reels.html",
+        instagram_url=cfg.get("instagram_url", "https://www.instagram.com/veerapandi_cybersecurity/"),
+    )
+    if sent_count > 0:
+        return jsonify({"success": True, "message": f"Test preview sent to {current_user.email}."})
+    return jsonify({"error": f"Failed to send test preview: {send_err or 'SMTP transport unavailable'}"}), 500
+
+
+@app.route("/api/admin/broadcast/send", methods=["POST"])
+@login_required
+@admin_required
+@rate_limit(limit=5, period=300)
+def admin_broadcast_send():
+    cfg = get_site_configs(public_only=True)
+    payload, err = _prepare_campaign_payload(request.get_json(silent=True) or {}, currency=cfg.get("currency_symbol", "₹"))
+    if err:
+        return jsonify({"error": err}), 400
+
+    where_sql = ALLOWED_AUDIENCE_FILTERS[payload["audience_filter"]]
+    target_rows = execute_query(
+        f"SELECT id, email, full_name FROM users WHERE {where_sql} ORDER BY id ASC",
+        fetch=True,
+    ) or []
+
+    suppressed_row = execute_query(
+        "SELECT COUNT(*) AS cnt FROM users WHERE COALESCE(is_active, TRUE) = TRUE AND COALESCE(email_subscribed, TRUE) = FALSE",
+        fetch_one=True,
+    ) or {}
+    skipped_unsub = int(suppressed_row.get("cnt") or 0)
+
+    if not target_rows:
+        return jsonify({"error": "No subscribed active recipients found for the selected audience."}), 400
+
+    base_url = _public_base_url()
+    recipients = [_build_recipient_entry(r, base_url) for r in target_rows if is_valid_email(r.get("email"))]
+    if not recipients:
+        return jsonify({"error": "No valid email addresses found in the selected audience."}), 400
+
+    sent_count, failed_count, send_err = send_campaign_batch(
+        recipients=recipients,
+        subject=payload["subject"],
+        headline=payload["headline"],
+        message=payload["message"],
+        campaign_type=payload["campaign_type"],
+        cta_label=payload["cta_label"],
+        cta_url=payload["cta_url"],
+        promo_info=payload["promo_info"],
+        preferences_url=f"{base_url}/my-reels.html",
+        instagram_url=cfg.get("instagram_url", "https://www.instagram.com/veerapandi_cybersecurity/"),
+    )
+
+    promo_code = payload["promo_info"]["code"] if payload["promo_info"] else None
+    camp = execute_returning(
+        """
+        INSERT INTO email_campaigns
+            (campaign_type, subject, headline, promo_code, audience_filter, target_count, sent_count, failed_count, skipped_unsubscribed, created_by)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id
+        """,
+        (
+            payload["campaign_type"],
+            payload["subject"],
+            payload["headline"],
+            promo_code,
+            payload["audience_filter"],
+            len(recipients),
+            sent_count,
+            failed_count,
+            skipped_unsub,
+            current_user.id,
+        ),
+    )
+
+    log_audit(
+        current_user,
+        "email_broadcast_sent",
+        "email_campaigns",
+        camp["id"] if camp else None,
+        f"{payload['campaign_type']} ({payload['audience_filter']}): sent={sent_count}, failed={failed_count}, suppressed={skipped_unsub}",
+    )
+
+    if sent_count == 0 and send_err:
+        return jsonify({"error": f"Broadcast delivery failed: {send_err}"}), 500
+
+    return jsonify({
+        "success": True,
+        "campaign_id": camp["id"] if camp else None,
+        "target_count": len(recipients),
+        "sent_count": sent_count,
+        "failed_count": failed_count,
+        "skipped_unsubscribed": skipped_unsub,
+        "message": f"Broadcast sent to {sent_count} of {len(recipients)} subscribed users ({skipped_unsub} unsubscribed skipped).",
+    })
 
 
 if __name__ == "__main__":
