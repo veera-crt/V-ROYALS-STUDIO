@@ -7,3 +7,8 @@ __pycache__/
 .git/
 scratch/
 *.log
+test_smtp.py
+copy_assets.py
+remove_portfolio.py
+backend/rewrite.py
+migrations/

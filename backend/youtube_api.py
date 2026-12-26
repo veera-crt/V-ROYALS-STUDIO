@@ -35,8 +35,8 @@ class YouTubeStats:
                     "videos": stats.get("videoCount", "0"),
                 }
             return {"error": "Channel not found."}
-        except Exception as e:
-            return {"error": str(e)}
+        except Exception:
+            return {"error": "Unable to fetch YouTube channel statistics right now."}
 
     def fetch_recent_videos(self, count=6, page_token=None):
         """Fetch recent videos from the channel with pagination support."""
@@ -75,8 +75,8 @@ class YouTubeStats:
                 "videos": videos,
                 "nextPageToken": data.get("nextPageToken"),
             }
-        except Exception as e:
-            return {"error": str(e)}
+        except Exception:
+            return {"error": "Unable to fetch YouTube videos right now."}
 
     def search_videos(self, query, count=6):
         """Search for videos within the channel."""
@@ -111,8 +111,8 @@ class YouTubeStats:
                     "published": snippet["publishedAt"],
                 })
             return videos
-        except Exception as e:
-            return {"error": str(e)}
+        except Exception:
+            return {"error": "Unable to search YouTube videos right now."}
 
     def format_number(self, num_str):
         """Convert raw numbers into compact format (e.g., 1190 -> 1.19K)."""

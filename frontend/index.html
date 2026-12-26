@@ -1148,7 +1148,7 @@
               <h3 style="margin-top:1.35rem;">${window.VRoyals.escapeHtml(s.title)}</h3>
               <p>${window.VRoyals.escapeHtml(s.description)}</p>
               <div style="margin-top:1.35rem;">
-                <a href="${window.VRoyals.escapeHtml(s.cta_url || 'services.html')}" class="btn btn-ghost btn-sm">${window.VRoyals.escapeHtml(s.cta_label || 'Explore Service →')}</a>
+                <a href="${window.VRoyals.escapeHtml(window.VRoyals.safeUrl(s.cta_url || 'services.html', 'services.html'))}" class="btn btn-ghost btn-sm">${window.VRoyals.escapeHtml(s.cta_label || 'Explore Service →')}</a>
               </div>
             `;
             card.appendChild(mediaWrap);

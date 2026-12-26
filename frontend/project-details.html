@@ -183,24 +183,6 @@
 
 <script src="js/shared.js"></script>
 <script>
-  function convertToDirectDownload(url) {
-    if (!url) return url;
-    url = url.trim();
-    if (url.includes('drive.google.com')) {
-      const m1 = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-      if (m1 && m1[1]) return `https://drive.google.com/uc?export=download&id=${m1[1]}`;
-      const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-      if (m2 && m2[1]) return `https://drive.google.com/uc?export=download&id=${m2[1]}`;
-    }
-    if (url.includes('github.com')) {
-      const clean = url.replace(/\/$/, '').replace(/\.git$/, '');
-      if (/github\.com\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/.test(clean)) {
-        return `${clean}/archive/refs/heads/main.zip`;
-      }
-    }
-    return url;
-  }
-
   let appliedCouponCode = '';
 
   async function loadDetails() {
@@ -296,25 +278,25 @@
         origEl.style.display = 'inline-block';
       }
 
-      // Check auth & ownership directly from backend
+      // Check auth & ownership directly from backend (uses protected /api/vault/download/<id> broker)
       let isLoggedIn = false;
-      let isPurchased = false;
-      let driveLink = '';
-      let guideLink = '';
+      let isPurchased = Boolean(p.owned);
+      let downloadUrl = p.download_url || '';
+      let guideUrl = p.guide_url || '';
 
       try {
         const stResp = await fetch('/api/user/status');
         const st = await stResp.json();
         isLoggedIn = Boolean(st.logged_in);
-        if (isLoggedIn) {
+        if (isLoggedIn && !isPurchased) {
           const reelsResp = await fetch('/api/user/reels');
           if (reelsResp.ok) {
             const reels = await reelsResp.json();
             const match = reels.find(r => dec(r.title).toLowerCase() === dec(p.title).toLowerCase());
             if (match) {
               isPurchased = true;
-              driveLink = match.drive_link;
-              guideLink = match.guide_link;
+              downloadUrl = match.download_url || '';
+              guideUrl = match.guide_url || '';
             }
           }
         }
@@ -325,18 +307,23 @@
       if (isPurchased) {
         buyBtn.dataset.owned = '1';
         document.getElementById('coupon-box').style.display = 'none';
-        buyBtn.textContent = 'Download Package →';
-        buyBtn.href = window.VRoyals.safeUrl(convertToDirectDownload(driveLink), 'my-reels.html');
-        buyBtn.target = '_blank';
-        buyBtn.rel = 'noopener noreferrer';
-        buyBtn.style.background = 'linear-gradient(135deg, #22c55e, #15803d)';
-        buyBtn.style.color = '#fff';
+        const safeDownload = downloadUrl ? window.VRoyals.safeUrl(downloadUrl, '') : '';
+        if (safeDownload) {
+          buyBtn.textContent = 'Download Package →';
+          buyBtn.href = safeDownload;
+          buyBtn.removeAttribute('target');
+          buyBtn.style.background = 'linear-gradient(135deg, #22c55e, #15803d)';
+          buyBtn.style.color = '#fff';
+        } else {
+          buyBtn.textContent = 'Open Client Vault →';
+          buyBtn.href = 'my-reels.html';
+        }
 
-        if (guideLink && window.VRoyals.safeUrl(guideLink, '')) {
-          askBtn.textContent = 'Open Setup Guide ↗';
-          askBtn.href = window.VRoyals.safeUrl(guideLink);
-          askBtn.target = '_blank';
-          askBtn.rel = 'noopener noreferrer';
+        const safeGuide = guideUrl ? window.VRoyals.safeUrl(guideUrl, '') : '';
+        if (safeGuide) {
+          askBtn.textContent = 'Open Setup Guide';
+          askBtn.href = safeGuide;
+          askBtn.removeAttribute('target');
         } else {
           askBtn.href = `contact.html?product=${encodeURIComponent(dec(p.title))}`;
         }

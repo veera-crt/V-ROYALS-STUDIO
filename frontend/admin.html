@@ -638,8 +638,15 @@
               </div>
             </div>
             <div class="c-field"><label>Tech Stack (comma separated)</label><input type="text" id="store-tech" placeholder="python,flask,postgresql"/></div>
-            <div class="c-field"><label>Source Code Link*</label><input type="url" id="store-source-link" required placeholder="https://github.com/... or Drive link"/></div>
-            <div class="c-field"><label>Setup Guide Link</label><input type="url" id="store-guide-link" placeholder="https://docs.google.com/..."/></div>
+            <div class="c-field">
+              <label>GitHub Release Asset Ref (or legacy URL)*</label>
+              <input type="text" id="store-source-link" required placeholder="github://org/repo/asset/123456789"/>
+              <span style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem;">Recommended: <code>github://owner/repo/asset/ID</code> — never exposed to buyers; delivered via authenticated redirect.</span>
+            </div>
+            <div class="c-field">
+              <label>Setup Guide Ref (optional)</label>
+              <input type="text" id="store-guide-link" placeholder="github://org/repo/asset/987654321 or https://..."/>
+            </div>
             <div class="c-field"><label>Live Demo URL</label><input type="url" id="store-demo-link" placeholder="https://demo.example.com"/></div>
             <div class="c-field" style="justify-content:flex-end;">
               <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;padding:0.65rem 0;">
@@ -786,8 +793,14 @@
               <label>Product / Project*</label>
               <select id="access-project" required><option value="">-- Choose Product --</option></select>
             </div>
-            <div class="c-field"><label>Source / Drive URL*</label><input type="url" id="access-link" required placeholder="https://..."/></div>
-            <div class="c-field"><label>Setup Guide URL</label><input type="url" id="access-guide-link" placeholder="https://..."/></div>
+            <div class="c-field">
+              <label>GitHub Release Asset Ref / Source*</label>
+              <input type="text" id="access-link" required placeholder="github://org/repo/asset/123456789"/>
+            </div>
+            <div class="c-field">
+              <label>Setup Guide Ref / URL</label>
+              <input type="text" id="access-guide-link" placeholder="github://org/repo/asset/987654321 or https://..."/>
+            </div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
             <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.88rem;cursor:pointer;">

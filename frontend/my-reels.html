@@ -153,29 +153,11 @@
 <script>
   let myVaultItems = [];
 
-  function convertToDirectDownload(url) {
-    if (!url) return '#';
-    url = url.trim();
-    if (url.includes('drive.google.com')) {
-      const m1 = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-      if (m1 && m1[1]) return `https://drive.google.com/uc?export=download&id=${m1[1]}`;
-      const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-      if (m2 && m2[1]) return `https://drive.google.com/uc?export=download&id=${m2[1]}`;
-    }
-    if (url.includes('github.com')) {
-      const clean = url.replace(/\/$/, '').replace(/\.git$/, '');
-      if (/github\.com\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/.test(clean)) {
-        return `${clean}/archive/refs/heads/main.zip`;
-      }
-    }
-    return url;
-  }
-
   async function loadMyReels() {
     const grid = document.getElementById('reels-grid');
     if (grid && window.VRoyals && window.VRoyals.renderMascotLoader) {
       grid.innerHTML = '<div class="v-card" style="grid-column:1/-1;" id="vault-doll-slot"></div>';
-      window.VRoyals.renderMascotLoader(document.getElementById('vault-doll-slot'), 'Preparing Your Client Vault...', 'Fetching your encrypted repositories & guides');
+      window.VRoyals.renderMascotLoader(document.getElementById('vault-doll-slot'), 'Preparing Your Client Vault...', 'Verifying ownership & preparing secure downloads');
     }
     try {
       const resp = await fetch('/api/user/reels');
@@ -204,19 +186,22 @@
     }
 
     items.forEach(r => {
-      const downloadLink = safe(convertToDirectDownload(r.drive_link));
-      const isGithub = (r.drive_link || '').includes('github.com');
+      const downloadUrl = r.download_url ? safe(r.download_url, '') : '';
+      const guideUrl = r.guide_url ? safe(r.guide_url, '') : '';
+      const isGhAsset = r.source_kind === 'github_asset';
       const card = document.createElement('div');
       card.className = 'v-card reel-card reveal visible';
       card.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span class="badge ${isGithub ? 'badge-gold' : 'badge-green'}">${isGithub ? 'GITHUB REPO' : 'CLOUD VAULT'}</span>
+          <span class="badge ${isGhAsset ? 'badge-gold' : 'badge-green'}">${isGhAsset ? 'VERIFIED RELEASE' : 'CLOUD VAULT'}</span>
           <span class="mono" style="font-size:0.75rem;color:var(--muted);">${r.created_at ? new Date(r.created_at).toLocaleDateString() : ''}</span>
         </div>
         <h3>${esc(r.title)}</h3>
         <div style="display:flex;gap:0.55rem;align-items:center;margin-top:auto;flex-wrap:wrap;">
-          <a href="${esc(downloadLink)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="flex:1;">Download</a>
-          ${r.guide_link && safe(r.guide_link, '') ? `<a href="${esc(safe(r.guide_link))}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">Guide ↗</a>` : ''}
+          ${downloadUrl
+            ? `<a href="${esc(downloadUrl)}" class="btn btn-primary btn-sm" style="flex:1;">Download Package</a>`
+            : `<button type="button" class="btn btn-ghost btn-sm" style="flex:1;" disabled>Package Pending</button>`}
+          ${guideUrl ? `<a href="${esc(guideUrl)}" class="btn btn-ghost btn-sm">Guide</a>` : ''}
           <button type="button" class="btn btn-ghost btn-sm rev-toggle-btn">★ Review</button>
         </div>
         <div class="review-form-box">

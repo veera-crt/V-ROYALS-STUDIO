@@ -97,7 +97,8 @@
         const data = await resp.json();
         if (resp.ok && data.success) {
           sessionStorage.removeItem('vroyals_user');
-          window.location.href = data.redirect || '/';
+          const next = (typeof data.redirect === 'string' && data.redirect.startsWith('/') && !data.redirect.startsWith('//')) ? data.redirect : '/';
+          window.location.href = next;
         } else {
           alertBox.className = 'auth-alert error';
           alertBox.textContent = data.error || 'Invalid credentials.';

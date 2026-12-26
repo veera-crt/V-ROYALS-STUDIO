@@ -726,9 +726,15 @@
           <td><div style="font-weight:600;">${esc()(g.full_name || 'User')}</div><div style="font-size:0.75rem;color:var(--muted);">${esc()(g.email)}</div></td>
           <td><span class="badge badge-gold">${esc()(g.title)}</span></td>
           <td>
-            <div style="display:flex;gap:0.65rem;font-size:0.82rem;">
-              <a href="${esc()(window.VRoyals.safeUrl(g.drive_link))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline;">Source ↗</a>
-              ${g.guide_link ? `<a href="${esc()(window.VRoyals.safeUrl(g.guide_link))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);text-decoration:underline;">Guide ↗</a>` : ''}
+            <div style="display:flex;gap:0.65rem;font-size:0.82rem;align-items:center;flex-wrap:wrap;">
+              ${(g.drive_link || '').startsWith('github://')
+                ? `<span class="badge badge-gold" title="${esc()(g.drive_link)}">GITHUB ASSET</span>`
+                : `<a href="${esc()(window.VRoyals.safeUrl(g.drive_link))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline;">Legacy Link ↗</a>`}
+              ${g.guide_link
+                ? ((g.guide_link || '').startsWith('github://')
+                  ? `<span class="badge badge-muted" title="${esc()(g.guide_link)}">GUIDE ASSET</span>`
+                  : `<a href="${esc()(window.VRoyals.safeUrl(g.guide_link))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);text-decoration:underline;">Guide ↗</a>`)
+                : ''}
             </div>
           </td>
           <td class="mono" style="font-size:0.78rem;">${g.created_at ? new Date(g.created_at).toLocaleDateString() : '-'}</td>

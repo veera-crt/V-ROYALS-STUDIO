@@ -287,6 +287,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     email_subscribed BOOLEAN NOT NULL DEFAULT TRUE,
     email_unsubscribed_at TIMESTAMP,
+    session_version INTEGER NOT NULL DEFAULT 1,
     last_login_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -295,6 +296,7 @@ ALTER TABLE users
     ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
     ADD COLUMN IF NOT EXISTS email_subscribed BOOLEAN NOT NULL DEFAULT TRUE,
     ADD COLUMN IF NOT EXISTS email_unsubscribed_at TIMESTAMP,
+    ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1,
     ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP;
 UPDATE users SET role = 'admin' WHERE is_admin = TRUE AND (role IS NULL OR role = 'user');
 
@@ -553,6 +555,19 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS security_rate_limits (
+    id SERIAL PRIMARY KEY,
+    bucket VARCHAR(80) NOT NULL,
+    actor_key VARCHAR(128) NOT NULL,
+    hit_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS used_security_tokens (
+    token_hash VARCHAR(128) PRIMARY KEY,
+    expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_payments_status_created ON payments(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payments_user_id ON payments(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_reels_user_id ON user_reels(user_id);
@@ -562,6 +577,8 @@ CREATE INDEX IF NOT EXISTS idx_email_logs_created ON email_logs(created_at DESC)
 CREATE INDEX IF NOT EXISTS idx_email_campaigns_created ON email_campaigns(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_users_subscribed_active ON users(is_active, email_subscribed);
 CREATE INDEX IF NOT EXISTS idx_media_slot_ref ON media_assets(slot_key, ref_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_sec_rl_bucket_actor ON security_rate_limits(bucket, actor_key, hit_at DESC);
+CREATE INDEX IF NOT EXISTS idx_used_sec_tokens_exp ON used_security_tokens(expires_at);
 """
 
 
@@ -585,6 +602,9 @@ def ensure_database_schema(seed_defaults=False):
                     "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='store_products' AND column_name='gallery_json') "
                     "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='coupons' AND column_name='promo_message') "
                     "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='coupons' AND column_name='applicable_product_id') "
+                    "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='session_version') "
+                    "AND to_regclass('public.security_rate_limits') IS NOT NULL "
+                    "AND to_regclass('public.used_security_tokens') IS NOT NULL "
                     "AND EXISTS(SELECT 1 FROM site_configs LIMIT 1)"
                 )
                 row = cur.fetchone()

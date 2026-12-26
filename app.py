@@ -60,7 +60,10 @@ from backend.mailer import (
 from backend.security import (
     clean_drive_url,
     clean_text,
+    compute_session_fingerprint,
     contains_links,
+    db_check_rate_limit,
+    db_consume_once_token,
     decrypt_id,
     decrypt_secret_field,
     encrypt_id,
@@ -68,14 +71,18 @@ from backend.security import (
     generate_unsubscribe_token,
     get_client_ip,
     get_csrf_token,
+    get_delivery_source_kind,
     get_owner_admin_emails,
+    is_allowed_github_redirect,
     is_safe_for_headers,
     is_safe_url,
     is_same_origin_request,
+    is_valid_delivery_ref,
     is_valid_email,
     log_audit,
     mask_email,
     normalize_media_url,
+    parse_github_asset_ref,
     sanitize_csv_cell,
     validate_category,
     validate_data_image_uri,
@@ -94,21 +101,33 @@ load_dotenv()
 # ── APP INITIALIZATION ──
 app = Flask(__name__, static_folder="frontend", template_folder="frontend")
 
-_secret = os.getenv("SECRET_KEY")
+is_prod = os.getenv("VERCEL") == "1" or (os.getenv("FLASK_ENV") == "production")
+
+_secret = (os.getenv("SECRET_KEY") or "").strip()
 if not _secret:
-    # Deterministic dev fallback derived from DATABASE_URL or static dev key so local sessions persist
-    _seed = os.getenv("DATABASE_URL") or "vroyals_dev_only_secret_change_in_prod"
-    _secret = hashlib.sha256(_seed.encode()).hexdigest()
-    print("⚠️  WARNING: SECRET_KEY env var not set; using derived fallback key.")
+    if is_prod:
+        raise RuntimeError("SECRET_KEY environment variable is required in production.")
+    _secret = secrets.token_hex(32)
+    print("⚠️  WARNING: SECRET_KEY env var not set; using ephemeral local session key.")
 app.secret_key = _secret
 
 # Session & Cookie Security
-is_prod = os.getenv("VERCEL") == "1" or (os.getenv("FLASK_ENV") == "production")
 app.config["SESSION_COOKIE_SECURE"] = is_prod
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+app.config["REMEMBER_COOKIE_SECURE"] = is_prod
+app.config["REMEMBER_COOKIE_HTTPONLY"] = True
+app.config["REMEMBER_COOKIE_SAMESITE"] = "Lax"
+app.config["REMEMBER_COOKIE_DURATION"] = timedelta(days=7)
 app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024  # 4 MB max request body guard
+
+# Precomputed dummy hash for login timing equalization
+_DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_urlsafe(24))
+
+# Strict GitHub Release Asset Delivery Configuration (NO R2 / NO S3)
+GITHUB_ALLOWED_OWNER = (os.getenv("GITHUB_ALLOWED_OWNER") or "").strip()
+ALLOW_LEGACY_DRIVE_REDIRECT = os.getenv("ALLOW_LEGACY_DRIVE_REDIRECT", "true").lower() == "true"
 
 # Razorpay Client
 RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
@@ -206,19 +225,32 @@ def get_config_value(key, default=""):
 
 
 # ── RATE LIMITING ──
-def rate_limit(limit=10, period=60):
+def rate_limit(limit=10, period=60, persistent=False):
     def decorator(f):
         @wraps(f)
         def decorated(*args, **kwargs):
             if app.config.get("TESTING"):
                 return f(*args, **kwargs)
             ip = get_client_ip() or "unknown"
-            key = f"rl:{f.__name__}:{ip}"
+            actor = f"{current_user.id}:{ip}" if current_user.is_authenticated else ip
+            if persistent:
+                db_allowed = db_check_rate_limit(f"rl:{f.__name__}", actor, limit, period)
+                if db_allowed is False:
+                    resp = jsonify({"error": "Too many requests. Please wait a moment and try again."})
+                    resp.status_code = 429
+                    resp.headers["Retry-After"] = str(int(period))
+                    return resp
+                if db_allowed is True:
+                    return f(*args, **kwargs)
+            key = f"rl:{f.__name__}:{actor}"
             hits = db_cache.get(key, timeout=period) or []
             now = time.time()
             hits = [t for t in hits if now - t < period]
             if len(hits) >= limit:
-                return jsonify({"error": "Too many requests. Please wait a moment and try again."}), 429
+                resp = jsonify({"error": "Too many requests. Please wait a moment and try again."})
+                resp.status_code = 429
+                resp.headers["Retry-After"] = str(int(period))
+                return resp
             hits.append(now)
             db_cache.set(key, hits)
             return f(*args, **kwargs)
@@ -259,7 +291,7 @@ def csrf_and_origin_guard():
 def set_security_headers(response):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
     if request.path.startswith("/api/media/"):
@@ -274,6 +306,7 @@ def set_security_headers(response):
         "default-src 'self'",
         "base-uri 'self'",
         "object-src 'none'",
+        "frame-ancestors 'none'",
         "form-action 'self' https://accounts.google.com",
         "script-src 'self' 'unsafe-inline' https://www.youtube.com https://s.ytimg.com https://www.gstatic.com https://checkout.razorpay.com",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
@@ -292,12 +325,13 @@ def set_security_headers(response):
 
 @app.errorhandler(Exception)
 def handle_exception(e):
-    app.logger.error(f"Unhandled Exception: {e}", exc_info=True)
     code = 500
     description = "An unexpected server error occurred."
     if isinstance(e, HTTPException):
         code = e.code
         description = e.description
+    else:
+        app.logger.error(f"Unhandled Exception: {type(e).__name__}", exc_info=True)
     if request.path.startswith("/api/"):
         return jsonify({"error": description}), code
     if code == 403:
@@ -356,9 +390,26 @@ def _user_from_row(u):
 @login_manager.user_loader
 def load_user(user_id):
     row = execute_query("SELECT * FROM users WHERE id = %s", (user_id,), fetch_one=True)
-    if row and row.get("is_active", True):
-        return _user_from_row(row)
-    return None
+    if not row or not row.get("is_active", True):
+        return None
+    expected_fp = compute_session_fingerprint(row)
+    stored_fp = session.get("_sfp")
+    # If session carries a fingerprint and it no longer matches DB (password reset, suspension, role change), invalidate
+    if stored_fp is not None and not hmac.compare_digest(str(stored_fp), expected_fp):
+        session.clear()
+        return None
+    return _user_from_row(row)
+
+
+def _establish_authenticated_session(user_obj, user_row, allow_remember=True):
+    """Regenerate session cleanly on login/signup/OAuth to prevent session fixation."""
+    session.clear()
+    session["_sfp"] = compute_session_fingerprint(user_row)
+    get_csrf_token()
+    # Never grant long-lived remember cookies to privileged staff/admin sessions
+    use_remember = bool(allow_remember and user_obj.role == "user")
+    login_user(user_obj, remember=use_remember)
+    session.permanent = True
 
 
 def admin_required(f):
@@ -464,6 +515,23 @@ def unsubscribe_page():
     return render_template("unsubscribe.html")
 
 
+PUBLIC_HTML_PAGES = {
+    "index.html",
+    "services.html",
+    "youtube.html",
+    "projects.html",
+    "project-details.html",
+    "about.html",
+    "contact.html",
+    "login.html",
+    "signup.html",
+    "forgot-password.html",
+    "privacy-policy.html",
+    "terms.html",
+    "unsubscribe.html",
+}
+
+
 @app.route("/<path:page>")
 def serve_any_page(page):
     if ".." in page or page.startswith(("/", ".")) or "\\" in page:
@@ -476,19 +544,18 @@ def serve_any_page(page):
         if current_user.role == "manager":
             return redirect(url_for("manager_page"))
         abort(403)
-    if page == "my-reels.html" and not current_user.is_authenticated:
-        return redirect(url_for("login_page", redirect="/my-reels.html"))
-    if page.endswith(".html"):
-        try:
-            return render_template(page)
-        except Exception:
-            abort(404)
+    if page == "my-reels.html":
+        if not current_user.is_authenticated:
+            return redirect(url_for("login_page", redirect="/my-reels.html"))
+        return render_template("my-reels.html")
+    if page == "api/logout":
+        abort(405)
     if page.startswith(("css/", "js/", "assets/", "api/")):
         abort(404)
-    try:
-        return render_template(f"{page}.html")
-    except Exception:
-        return render_template("index.html")
+    candidate = page if page.endswith(".html") else f"{page}.html"
+    if candidate in PUBLIC_HTML_PAGES:
+        return render_template(candidate)
+    abort(404)
 
 
 # ── PUBLIC CONFIG & AUTH APIS ──
@@ -528,15 +595,25 @@ def _safe_redirect_target(target):
     if not target or not isinstance(target, str):
         return url_for("index")
     t = target.strip()
-    if t.startswith("//") or "://" in t or "\\" in t or "\r" in t or "\n" in t:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in t):
+        return url_for("index")
+    if t.startswith("//") or "://" in t or "\\" in t or "|" in t:
         return url_for("index")
     if not t.startswith("/"):
         t = "/" + t
+    parsed = urllib.parse.urlparse(t)
+    if parsed.scheme or parsed.netloc:
+        return url_for("index")
     return t
 
 
+def _invalidate_user_reels_cache(user_id):
+    db_cache.delete(f"user_reels_{user_id}")
+    db_cache.delete(f"user_reels_v2_{user_id}")
+
+
 @app.route("/api/signup", methods=["POST"])
-@rate_limit(limit=6, period=60)
+@rate_limit(limit=6, period=60, persistent=True)
 def api_signup():
     data = request.get_json(silent=True) if request.is_json else request.form
     if not data:
@@ -582,8 +659,7 @@ def api_signup():
         return err_resp("Unable to create account right now.", 500)
 
     user_obj = _user_from_row(user_row)
-    login_user(user_obj, remember=True)
-    session.permanent = True
+    _establish_authenticated_session(user_obj, user_row, allow_remember=True)
     db_cache.delete("overall_stats")
     log_audit(user_obj, "user_signup", "user", user_obj.id, f"Email signup as {role}")
 
@@ -594,7 +670,7 @@ def api_signup():
 
 
 @app.route("/api/login", methods=["POST"])
-@rate_limit(limit=8, period=60)
+@rate_limit(limit=8, period=60, persistent=True)
 def api_login():
     data = request.get_json(silent=True) if request.is_json else request.form
     if not data:
@@ -613,7 +689,11 @@ def api_login():
         return err_resp("Invalid email or password.")
 
     user_data = execute_query("SELECT * FROM users WHERE email = %s", (email,), fetch_one=True)
-    if not user_data or not user_data.get("password_hash") or not check_password_hash(user_data["password_hash"], password):
+    if not user_data or not user_data.get("password_hash"):
+        check_password_hash(_DUMMY_PASSWORD_HASH, password)
+        log_audit(None, "login_failed", "user", email, "Invalid password or unknown email")
+        return err_resp("Invalid email or password.")
+    if not check_password_hash(user_data["password_hash"], password):
         log_audit(None, "login_failed", "user", email, "Invalid password or unknown email")
         return err_resp("Invalid email or password.")
 
@@ -623,8 +703,7 @@ def api_login():
 
     execute_query("UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = %s", (user_data["id"],))
     user_obj = _user_from_row(user_data)
-    login_user(user_obj, remember=True)
-    session.permanent = True
+    _establish_authenticated_session(user_obj, user_data, allow_remember=True)
     log_audit(user_obj, "user_login", "user", user_obj.id, f"Password login ({user_obj.role})")
 
     if next_url:
@@ -641,18 +720,20 @@ def api_login():
     return redirect(dest)
 
 
-@app.route("/api/logout", methods=["GET", "POST"])
+@app.route("/api/logout", methods=["POST"])
 def api_logout():
     if current_user.is_authenticated:
         log_audit(current_user, "user_logout", "user", current_user.id)
         logout_user()
+    session.clear()
+    get_csrf_token()
     if _wants_json_response():
-        return jsonify({"success": True})
+        return jsonify({"success": True, "redirect": url_for("index")})
     return redirect(url_for("index"))
 
 
 @app.route("/api/auth/forgot-password", methods=["POST"])
-@rate_limit(limit=4, period=120)
+@rate_limit(limit=4, period=120, persistent=True)
 def forgot_password():
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
@@ -680,7 +761,7 @@ def forgot_password():
 
 
 @app.route("/api/auth/reset-password", methods=["POST"])
-@rate_limit(limit=5, period=120)
+@rate_limit(limit=5, period=120, persistent=True)
 def reset_password():
     data = request.get_json(silent=True) or {}
     if not isinstance(data, dict):
@@ -711,7 +792,10 @@ def reset_password():
         return jsonify({"error": "Account is suspended."}), 403
 
     pw_hash = generate_password_hash(new_password)
-    execute_query("UPDATE users SET password_hash = %s WHERE id = %s", (pw_hash, token_row["user_id"]))
+    execute_query(
+        "UPDATE users SET password_hash = %s, session_version = COALESCE(session_version, 1) + 1 WHERE id = %s",
+        (pw_hash, token_row["user_id"]),
+    )
     execute_query("UPDATE password_reset_tokens SET used = TRUE WHERE user_id = %s AND used = FALSE", (token_row["user_id"],))
     log_audit(None, "password_reset_completed", "user", token_row["user_id"], f"Password updated for {token_row['email']}")
     return jsonify({"success": True, "message": "Password updated successfully. You can now log in."})
@@ -723,13 +807,14 @@ def google_auth():
     google_client_id = os.getenv("GOOGLE_CLIENT_ID")
     if not google_client_id:
         return redirect(url_for("login_page", error="Google OAuth is not configured on the server."))
-    redirect_uri = url_for("google_callback", _external=True)
+    redirect_uri = f"{_public_base_url()}/api/auth/google/callback"
     scope = "https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
-    next_url = request.args.get("next", "")
+    raw_next = request.args.get("next", "")
+    next_url = _safe_redirect_target(raw_next) if raw_next else ""
     # Bind CSRF-like OAuth state nonce in session to prevent login CSRF
     oauth_nonce = secrets.token_urlsafe(16)
     session["oauth_nonce"] = oauth_nonce
-    state_payload = f"{oauth_nonce}|{next_url}" if next_url else oauth_nonce
+    state_payload = f"{oauth_nonce}|{next_url}" if next_url and next_url != "/" else oauth_nonce
 
     auth_url = (
         f"https://accounts.google.com/o/oauth2/v2/auth"
@@ -764,7 +849,7 @@ def google_callback():
 
         google_client_id = os.getenv("GOOGLE_CLIENT_ID")
         google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
-        redirect_uri = url_for("google_callback", _external=True)
+        redirect_uri = f"{_public_base_url()}/api/auth/google/callback"
 
         resp = requests.post(
             "https://oauth2.googleapis.com/token",
@@ -789,14 +874,15 @@ def google_callback():
         ).json()
 
         email = (user_info.get("email") or "").strip().lower()
+        email_verified = user_info.get("verified_email") is True
         google_id = user_info.get("id")
         full_name = clean_text(user_info.get("name"), 120) or "User"
         avatar_url = user_info.get("picture")
         if avatar_url and not is_safe_url(avatar_url, allow_relative=False):
             avatar_url = None
 
-        if not email or not is_valid_email(email):
-            return redirect(url_for("login_page", error="Google account has no valid email."))
+        if not email or not is_valid_email(email) or not email_verified:
+            return redirect(url_for("login_page", error="A verified Google email address is required."))
 
         existing = execute_query(
             "SELECT * FROM users WHERE google_id = %s OR email = %s",
@@ -837,8 +923,7 @@ def google_callback():
             return redirect(url_for("login_page", error="Database storage failed."))
 
         user_obj = _user_from_row(user_data)
-        login_user(user_obj, remember=True)
-        session.permanent = True
+        _establish_authenticated_session(user_obj, user_data, allow_remember=True)
         log_audit(user_obj, "google_login", "user", user_obj.id, f"Google OAuth login ({user_obj.role})")
 
         if next_target:
@@ -853,11 +938,88 @@ def google_callback():
         return redirect(url_for("login_page", error="Google authentication error. Please try again."))
 
 
-# ── USER VAULT & ORDERS ──
+# ── USER VAULT, SECURE GITHUB RELEASE ASSET BROKER & ORDERS ──
+def _resolve_and_redirect_delivery(raw_ref, actor_user, target_label, reel_id, kind="source"):
+    """Resolve encrypted GitHub Release Asset ref (or legacy https URL) and return a safe 302 redirect."""
+    decrypted = decrypt_secret_field(raw_ref)
+    if not decrypted:
+        log_audit(actor_user, f"vault_{kind}_missing", "user_reels", reel_id, target_label)
+        return jsonify({"error": "Download package is not currently configured for this item. Please contact support."}), 404
+
+    gh_ref = parse_github_asset_ref(decrypted)
+    if gh_ref is not None:
+        if GITHUB_ALLOWED_OWNER and gh_ref["owner"].lower() != GITHUB_ALLOWED_OWNER.lower():
+            log_audit(actor_user, "vault_download_owner_blocked", "user_reels", reel_id, f"Blocked owner mismatch for {target_label}")
+            return jsonify({"error": "Repository distribution policy rejected this asset."}), 403
+
+        github_token = (os.getenv("GITHUB_TOKEN") or "").strip()
+        if not github_token:
+            app.logger.error("GITHUB_TOKEN missing while resolving private GitHub Release Asset.")
+            return jsonify({"error": "Secure download service is temporarily unavailable."}), 503
+
+        api_url = (
+            f"https://api.github.com/repos/{urllib.parse.quote(gh_ref['owner'], safe='')}"
+            f"/{urllib.parse.quote(gh_ref['repo'], safe='')}/releases/assets/{gh_ref['asset_id']}"
+        )
+        try:
+            gh_resp = requests.get(
+                api_url,
+                headers={
+                    "Authorization": f"Bearer {github_token}",
+                    "Accept": "application/octet-stream",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "User-Agent": "V-Royals-Studio-Vault",
+                },
+                allow_redirects=False,
+                timeout=15,
+            )
+        except requests.RequestException:
+            log_audit(actor_user, f"vault_{kind}_github_error", "user_reels", reel_id, f"GitHub API unreachable ({target_label})")
+            return jsonify({"error": "Unable to reach release distribution server. Please try again."}), 502
+
+        if gh_resp.status_code in (301, 302, 303, 307, 308):
+            location = gh_resp.headers.get("Location", "")
+            if not is_allowed_github_redirect(location):
+                log_audit(actor_user, f"vault_{kind}_bad_redirect", "user_reels", reel_id, f"Disallowed redirect host ({target_label})")
+                return jsonify({"error": "Distribution redirect failed security verification."}), 502
+
+            log_audit(actor_user, f"vault_{kind}_authorized", "user_reels", reel_id, f"GitHub asset redirect for {target_label}")
+            resp = redirect(location, code=302)
+            resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            resp.headers["Referrer-Policy"] = "no-referrer"
+            return resp
+
+        if gh_resp.status_code == 404:
+            log_audit(actor_user, f"vault_{kind}_asset_not_found", "user_reels", reel_id, f"GitHub 404 for {target_label}")
+            return jsonify({"error": "Release package was not found. Please contact support."}), 404
+
+        log_audit(actor_user, f"vault_{kind}_github_status", "user_reels", reel_id, f"GitHub HTTP {gh_resp.status_code} ({target_label})")
+        return jsonify({"error": "Could not authorize release download right now."}), 502
+
+    # Controlled migration fallback for legacy https:// Google Drive / URLs
+    if ALLOW_LEGACY_DRIVE_REDIRECT and is_safe_url(decrypted, allow_relative=False):
+        target_url = decrypted
+        if "drive.google.com" in target_url and kind == "source":
+            m1 = re.search(r"/file/d/([a-zA-Z0-9_-]+)", target_url)
+            m2 = re.search(r"[?&]id=([a-zA-Z0-9_-]+)", target_url)
+            fid = (m1 and m1.group(1)) or (m2 and m2.group(1))
+            if fid:
+                target_url = f"https://drive.google.com/uc?export=download&id={fid}"
+        log_audit(actor_user, f"vault_{kind}_legacy_redirect", "user_reels", reel_id, f"Legacy redirect for {target_label}")
+        resp = redirect(target_url, code=302)
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
+
+    log_audit(actor_user, f"vault_{kind}_blocked", "user_reels", reel_id, f"Disallowed delivery target ({target_label})")
+    return jsonify({"error": "This download target is blocked by security policy."}), 403
+
+
 @app.route("/api/user/reels")
 @login_required
 def get_user_reels():
-    cache_key = f"user_reels_{current_user.id}"
+    """Return owned vault item metadata only — NEVER expose raw decrypted repo/Drive URLs."""
+    cache_key = f"user_reels_v2_{current_user.id}"
     cached = db_cache.get(cache_key, timeout=60)
     if cached is not None:
         return jsonify(cached)
@@ -866,18 +1028,62 @@ def get_user_reels():
         (current_user.id,),
         fetch=True,
     )
-    result = [
-        {
+    result = []
+    for r in (rows or []):
+        dec_src = decrypt_secret_field(r.get("drive_link"))
+        dec_guide = decrypt_secret_field(r.get("guide_link")) if r.get("guide_link") else ""
+        result.append({
             "id": r["id"],
             "title": r["title"],
-            "drive_link": decrypt_secret_field(r.get("drive_link")),
-            "guide_link": decrypt_secret_field(r.get("guide_link")) if r.get("guide_link") else None,
+            "has_source": bool(dec_src),
+            "has_guide": bool(dec_guide),
+            "source_kind": get_delivery_source_kind(dec_src),
+            "download_url": f"/api/vault/download/{r['id']}" if dec_src else None,
+            "guide_url": f"/api/vault/guide/{r['id']}" if dec_guide else None,
             "created_at": r["created_at"],
-        }
-        for r in (rows or [])
-    ]
+        })
     db_cache.set(cache_key, result)
     return jsonify(result)
+
+
+@app.route("/api/vault/download/<int:reel_id>")
+@login_required
+@rate_limit(limit=10, period=600, persistent=True)
+def vault_download_asset(reel_id):
+    """Authorize ownership in Neon DB and redirect via GitHub Release Asset API (no raw URL leaks)."""
+    owned_row = execute_query(
+        "SELECT id, user_id, title, drive_link FROM user_reels WHERE id = %s AND user_id = %s",
+        (reel_id, current_user.id),
+        fetch_one=True,
+    )
+    if not owned_row:
+        exists_row = execute_query("SELECT id FROM user_reels WHERE id = %s", (reel_id,), fetch_one=True)
+        log_audit(current_user, "vault_download_denied", "user_reels", reel_id, "Cross-user or unowned download attempt" if exists_row else "Unknown reel_id")
+        if exists_row:
+            return jsonify({"error": "Access denied. You do not own this project."}), 403
+        return jsonify({"error": "Project item not found in your vault."}), 404
+
+    return _resolve_and_redirect_delivery(owned_row.get("drive_link"), current_user, owned_row.get("title") or "Asset", reel_id, kind="download")
+
+
+@app.route("/api/vault/guide/<int:reel_id>")
+@login_required
+@rate_limit(limit=15, period=600, persistent=True)
+def vault_download_guide(reel_id):
+    """Authorize ownership and deliver setup guide without exposing stored private URLs."""
+    owned_row = execute_query(
+        "SELECT id, user_id, title, guide_link FROM user_reels WHERE id = %s AND user_id = %s",
+        (reel_id, current_user.id),
+        fetch_one=True,
+    )
+    if not owned_row:
+        exists_row = execute_query("SELECT id FROM user_reels WHERE id = %s", (reel_id,), fetch_one=True)
+        log_audit(current_user, "vault_guide_denied", "user_reels", reel_id, "Cross-user or unowned guide attempt" if exists_row else "Unknown reel_id")
+        if exists_row:
+            return jsonify({"error": "Access denied. You do not own this project."}), 403
+        return jsonify({"error": "Guide not found in your vault."}), 404
+
+    return _resolve_and_redirect_delivery(owned_row.get("guide_link"), current_user, owned_row.get("title") or "Guide", reel_id, kind="guide")
 
 
 @app.route("/api/user/orders")
@@ -924,14 +1130,14 @@ def user_resend_invoice(order_id):
         float(order["amount"]),
         order.get("razorpay_payment_id") or "MANUAL",
         order.get("razorpay_order_id") or f"ORD-{order['id']}",
-        request.url_root,
+        _public_base_url(),
         currency=currency,
         tax_rate=tax_rate,
     )
     if ok:
         execute_query("UPDATE payments SET invoice_sent = TRUE, updated_at = CURRENT_TIMESTAMP WHERE id = %s", (order_id,))
         return jsonify({"success": True, "message": "Invoice email sent to your inbox."})
-    return jsonify({"error": f"Could not send invoice email: {err}"}), 500
+    return jsonify({"error": "Could not send invoice email right now." if is_prod else f"Could not send invoice email: {err}"}), 500
 
 
 # ── YOUTUBE & STATS ──
@@ -1141,25 +1347,31 @@ def get_single_product(product_id):
         return jsonify({"error": "Product not found"}), 404
 
     is_staff = current_user.is_authenticated and getattr(current_user, "is_manager", False)
-    has_access = is_staff
+    owned_reel = None
 
-    if current_user.is_authenticated and not has_access:
-        access_row = execute_query(
-            "SELECT 1 FROM user_reels WHERE user_id = %s AND LOWER(title) = LOWER(%s)",
+    if current_user.is_authenticated and not is_staff:
+        owned_reel = execute_query(
+            "SELECT id, drive_link, guide_link FROM user_reels WHERE user_id = %s AND LOWER(title) = LOWER(%s) ORDER BY created_at DESC LIMIT 1",
             (current_user.id, p["title"]),
             fetch_one=True,
         )
-        if access_row:
-            has_access = True
 
+    has_access = is_staff or (owned_reel is not None)
     if not p.get("is_public", True) and not has_access:
         return jsonify({"error": "Access denied. This is a private product."}), 403
 
     cfg = get_site_configs(public_only=True)
-    data = _format_store_product(p, include_private_links=has_access)
+    # Never expose raw source_code_link or guide_link to regular customers (staff-only!)
+    data = _format_store_product(p, include_private_links=is_staff)
     data["tax_rate_percent"] = float(cfg.get("tax_rate_percent", 12))
     data["currency_symbol"] = cfg.get("currency_symbol", "₹")
-    data["owned"] = has_access and not is_staff
+    data["owned"] = owned_reel is not None
+    if owned_reel is not None:
+        dec_src = decrypt_secret_field(owned_reel.get("drive_link"))
+        dec_guide = decrypt_secret_field(owned_reel.get("guide_link")) if owned_reel.get("guide_link") else ""
+        data["vault_id"] = owned_reel["id"]
+        data["download_url"] = f"/api/vault/download/{owned_reel['id']}" if dec_src else None
+        data["guide_url"] = f"/api/vault/guide/{owned_reel['id']}" if dec_guide else None
     return jsonify(data)
 
 
@@ -1252,7 +1464,7 @@ def validate_coupon_endpoint():
 # ── PAYMENT & CHECKOUT ──
 @app.route("/api/payment/create-order", methods=["POST"])
 @login_required
-@rate_limit(limit=10, period=60)
+@rate_limit(limit=10, period=60, persistent=True)
 def payment_create_order():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -1345,7 +1557,7 @@ def payment_create_order():
                 f"Claimed free via promo {applied_code}",
             ),
         )
-        db_cache.delete(f"user_reels_{current_user.id}")
+        _invalidate_user_reels_cache(current_user.id)
         execute_query(
             "UPDATE store_products SET downloads_count = COALESCE(downloads_count, 0) + 1 WHERE id = %s",
             (product_id,),
@@ -1442,7 +1654,7 @@ def payment_create_order():
 
 @app.route("/api/payment/verify", methods=["POST"])
 @login_required
-@rate_limit(limit=10, period=60)
+@rate_limit(limit=10, period=60, persistent=True)
 def payment_verify():
     if not razorpay_client:
         return jsonify({"error": "Payment gateway not configured."}), 500
@@ -1489,12 +1701,43 @@ def payment_verify():
     if order_row.get("user_id") != current_user.id or order_row.get("product_id") != product_id:
         log_audit(current_user, "payment_order_mismatch", "payment", razorpay_order_id, f"User/Product mismatch: pid={product_id}")
         return jsonify({"error": "Order verification mismatch."}), 403
-    if order_row.get("status") == "captured":
-        return jsonify({"error": "This order has already been captured."}), 400
+    if order_row.get("status") != "created":
+        return jsonify({"error": "This order has already been processed or is not payable."}), 400
+
+    # Server-side payment amount, currency, order binding, and status check via Razorpay API
+    expected_paise = int(round(float(order_row.get("amount") or 0) * 100))
+    expected_currency = (order_row.get("currency") or "INR").upper()
+    if hasattr(razorpay_client, "payment") and hasattr(razorpay_client.payment, "fetch"):
+        try:
+            rp_payment = razorpay_client.payment.fetch(razorpay_payment_id)
+            if isinstance(rp_payment, dict):
+                rp_amount = int(rp_payment.get("amount") or -1)
+                rp_currency = str(rp_payment.get("currency") or "").upper()
+                rp_order = str(rp_payment.get("order_id") or "")
+                rp_status = str(rp_payment.get("status") or "").lower()
+                if rp_order != razorpay_order_id or rp_amount != expected_paise or rp_currency != expected_currency or rp_status not in ("captured", "authorized"):
+                    log_audit(current_user, "payment_amount_mismatch", "payment", razorpay_order_id, f"expected={expected_paise} {expected_currency}, got={rp_amount} {rp_currency} status={rp_status}")
+                    return jsonify({"error": "Payment amount or status verification failed."}), 400
+        except Exception as e:
+            app.logger.error(f"Razorpay payment fetch check failed: {type(e).__name__}")
+            return jsonify({"error": "Unable to confirm payment status with gateway. Please retry shortly."}), 502
 
     product = execute_query("SELECT * FROM store_products WHERE id = %s", (product_id,), fetch_one=True)
     if not product:
         return jsonify({"error": "Product not found."}), 404
+
+    # Atomic state transition FIRST prevents concurrent TOCTOU duplicate unlocks
+    captured_row = execute_returning(
+        """
+        UPDATE payments
+        SET razorpay_payment_id = %s, status = 'captured', updated_at = CURRENT_TIMESTAMP
+        WHERE id = %s AND status = 'created'
+        RETURNING id
+        """,
+        (razorpay_payment_id, order_row["id"]),
+    )
+    if not captured_row:
+        return jsonify({"error": "This order has already been captured."}), 400
 
     # Grant vault access if not already present
     existing_reel = execute_query(
@@ -1512,7 +1755,7 @@ def payment_verify():
                 encrypt_secret_field(product.get("guide_link")),
             ),
         )
-        db_cache.delete(f"user_reels_{current_user.id}")
+        _invalidate_user_reels_cache(current_user.id)
 
     execute_query(
         "UPDATE store_products SET downloads_count = COALESCE(downloads_count, 0) + 1 WHERE id = %s",
@@ -1525,14 +1768,6 @@ def payment_verify():
             (order_row["coupon_code"],),
         )
 
-    execute_query(
-        """
-        UPDATE payments
-        SET razorpay_payment_id = %s, status = 'captured', updated_at = CURRENT_TIMESTAMP
-        WHERE id = %s
-        """,
-        (razorpay_payment_id, order_row["id"]),
-    )
     log_audit(current_user, "payment_captured", "payment", order_row["id"], f"Captured ₹{order_row['amount']} for {product['title']}")
 
     # Send invoice synchronously so serverless deployments don't drop background threads
@@ -1550,7 +1785,7 @@ def payment_verify():
             float(order_row["amount"]),
             razorpay_payment_id,
             razorpay_order_id,
-            request.url_root,
+            _public_base_url(),
             currency=cfg.get("currency_symbol", "₹"),
             tax_rate=cfg.get("tax_rate_percent", 12),
         )
@@ -1707,9 +1942,13 @@ def api_contact():
         if not hmac.compare_digest(expected_sig, signature):
             return jsonify({"error": "Invalid verification code."}), 400
         sig_hash = hashlib.sha256(signature.encode()).hexdigest()
-        if db_cache.get(f"otp_used:{sig_hash}", timeout=660):
+        consumed = db_consume_once_token(f"otp:{sig_hash}", ttl_seconds=660)
+        if consumed is False:
             return jsonify({"error": "This OTP has already been used. Please request a new one."}), 400
-        db_cache.set(f"otp_used:{sig_hash}", True)
+        if consumed is None:
+            if db_cache.get(f"otp_used:{sig_hash}", timeout=660):
+                return jsonify({"error": "This OTP has already been used. Please request a new one."}), 400
+            db_cache.set(f"otp_used:{sig_hash}", True)
 
     # Persist inquiry in DB so Admin & Manager can track, filter, and reply
     inq = execute_returning(
@@ -1727,18 +1966,20 @@ def api_contact():
     send_contact_confirmation_email(email_addr, name, service, instagram_url=instagram_url)
 
     if not alert_ok and not inq:
-        return jsonify({"error": f"Failed to send message: {alert_err}"}), 500
+        return jsonify({"error": "Failed to send message. Please try again later." if is_prod else f"Failed to send message: {alert_err}"}), 500
 
     return jsonify({"success": True, "message": "Message verified and sent successfully!"})
 
 
 @app.route("/api/db-status")
+@login_required
+@admin_required
+@rate_limit(limit=10, period=60)
 def db_status():
-    conn = get_db_connection()
-    if conn:
-        conn.close()
-        return jsonify({"status": "connected", "message": "Connected to PostgreSQL"})
-    return jsonify({"status": "error", "message": "Database connection failed"}), 500
+    row = execute_query("SELECT 1 AS ok", fetch_one=True)
+    if row:
+        return jsonify({"status": "connected"})
+    return jsonify({"status": "error"}), 500
 
 
 # ════════════════════════════════════════════════════════════════
@@ -2040,7 +2281,7 @@ def manage_create_manual_order():
                     current_user.id,
                 ),
             )
-            db_cache.delete(f"user_reels_{user_row['id']}")
+            _invalidate_user_reels_cache(user_row["id"])
 
     if send_inv:
         ok, _ = send_invoice_email(
@@ -2115,7 +2356,7 @@ def manage_resend_invoice(order_id):
         float(order["amount"]),
         order.get("razorpay_payment_id") or f"MANUAL-{order['id']}",
         order.get("razorpay_order_id") or f"ORD-{order['id']}",
-        request.url_root,
+        _public_base_url(),
         currency=cfg.get("currency_symbol", "₹"),
         tax_rate=cfg.get("tax_rate_percent", 12),
     )
@@ -2123,7 +2364,7 @@ def manage_resend_invoice(order_id):
         execute_query("UPDATE payments SET invoice_sent = TRUE, updated_at = CURRENT_TIMESTAMP WHERE id = %s", (order_id,))
         log_audit(current_user, "invoice_resent", "payment", order_id, f"Sent to {recipient}")
         return jsonify({"success": True, "message": f"Invoice sent to {recipient}"})
-    return jsonify({"error": f"Failed to send invoice: {err}"}), 500
+    return jsonify({"error": "Failed to send invoice right now." if is_prod else f"Failed to send invoice: {err}"}), 500
 
 
 @app.route("/api/manage/orders/export")
@@ -2253,7 +2494,7 @@ def manage_inquiry_reply(inq_id):
         staff_name=current_user.full_name,
     )
     if not ok:
-        return jsonify({"error": f"Email sending failed: {err}"}), 500
+        return jsonify({"error": "Email sending failed. Check Email Logs." if is_prod else f"Email sending failed: {err}"}), 500
 
     execute_query(
         """
@@ -2683,12 +2924,18 @@ def _validate_store_payload(data):
         return None, "Thumbnail URL must be a valid http(s) URL or /assets/ path."
 
     source_link = clean_text(data.get("source_code_link"), 1000)
-    if not source_link or not is_safe_url(source_link, allow_relative=False):
-        return None, "Source code link must be a valid http(s) URL."
+    if not source_link or not is_valid_delivery_ref(source_link, allow_legacy_https=True):
+        return None, "Source package must be github://<owner>/<repo>/asset/<asset_id> or a valid http(s) URL."
+    gh_src = parse_github_asset_ref(source_link)
+    if gh_src and GITHUB_ALLOWED_OWNER and gh_src["owner"].lower() != GITHUB_ALLOWED_OWNER.lower():
+        return None, f"GitHub owner must match allowed org/owner ({GITHUB_ALLOWED_OWNER})."
 
     guide_link = clean_text(data.get("guide_link"), 1000)
-    if guide_link and not is_safe_url(guide_link, allow_relative=False):
-        return None, "Setup guide link must be a valid http(s) URL."
+    if guide_link and not is_valid_delivery_ref(guide_link, allow_legacy_https=True):
+        return None, "Setup guide must be github://<owner>/<repo>/asset/<asset_id> or a valid http(s) URL."
+    gh_guide = parse_github_asset_ref(guide_link) if guide_link else None
+    if gh_guide and GITHUB_ALLOWED_OWNER and gh_guide["owner"].lower() != GITHUB_ALLOWED_OWNER.lower():
+        return None, f"GitHub guide owner must match allowed org/owner ({GITHUB_ALLOWED_OWNER})."
 
     demo_url = clean_text(data.get("demo_url"), 1000)
     if demo_url and not is_safe_url(demo_url, allow_relative=False):
@@ -2856,11 +3103,17 @@ def admin_access_grant():
     notify_user = bool(data.get("notify_email", True))
 
     if not title or not drive_link:
-        return jsonify({"error": "Project title and source link are required."}), 400
-    if not is_safe_url(drive_link, allow_relative=False):
-        return jsonify({"error": "Source link must be a valid http(s) URL."}), 400
-    if guide_link and not is_safe_url(guide_link, allow_relative=False):
-        return jsonify({"error": "Guide link must be a valid http(s) URL."}), 400
+        return jsonify({"error": "Project title and source reference are required."}), 400
+    if not is_valid_delivery_ref(drive_link, allow_legacy_https=True):
+        return jsonify({"error": "Source must be github://<owner>/<repo>/asset/<asset_id> or a valid http(s) URL."}), 400
+    gh_drv = parse_github_asset_ref(drive_link)
+    if gh_drv and GITHUB_ALLOWED_OWNER and gh_drv["owner"].lower() != GITHUB_ALLOWED_OWNER.lower():
+        return jsonify({"error": f"GitHub owner must match allowed org/owner ({GITHUB_ALLOWED_OWNER})."}), 400
+    if guide_link and not is_valid_delivery_ref(guide_link, allow_legacy_https=True):
+        return jsonify({"error": "Guide must be github://<owner>/<repo>/asset/<asset_id> or a valid http(s) URL."}), 400
+    gh_gd = parse_github_asset_ref(guide_link) if guide_link else None
+    if gh_gd and GITHUB_ALLOWED_OWNER and gh_gd["owner"].lower() != GITHUB_ALLOWED_OWNER.lower():
+        return jsonify({"error": f"GitHub guide owner must match allowed org/owner ({GITHUB_ALLOWED_OWNER})."}), 400
 
     user_row = execute_query("SELECT id, email, full_name FROM users WHERE id = %s", (user_id,), fetch_one=True)
     if not user_row:
@@ -2877,7 +3130,7 @@ def admin_access_grant():
             notes,
         ),
     )
-    db_cache.delete(f"user_reels_{user_id}")
+    _invalidate_user_reels_cache(user_id)
     log_audit(current_user, "vault_access_granted", "user_reels", user_id, f"{title} -> {user_row['email']}")
 
     if notify_user and user_row.get("email"):
@@ -2893,7 +3146,7 @@ def admin_access_revoke(access_id):
     row = execute_query("SELECT user_id, title FROM user_reels WHERE id = %s", (access_id,), fetch_one=True)
     if row:
         execute_query("DELETE FROM user_reels WHERE id = %s", (access_id,))
-        db_cache.delete(f"user_reels_{row['user_id']}")
+        _invalidate_user_reels_cache(row["user_id"])
         log_audit(current_user, "vault_access_revoked", "user_reels", access_id, f"User {row['user_id']} - {row['title']}")
     return jsonify({"success": True})
 
@@ -2976,7 +3229,7 @@ def admin_update_user_role(user_id):
     is_active = bool(data.get("is_active", True))
 
     execute_query(
-        "UPDATE users SET role = %s, is_admin = %s, is_active = %s WHERE id = %s",
+        "UPDATE users SET role = %s, is_admin = %s, is_active = %s, session_version = COALESCE(session_version, 1) + 1 WHERE id = %s",
         (role, role == "admin", is_active, user_id),
     )
     db_cache.delete("overall_stats")
@@ -3001,7 +3254,10 @@ def admin_set_user_password(user_id):
     if not target:
         return jsonify({"error": "User not found."}), 404
 
-    execute_query("UPDATE users SET password_hash = %s WHERE id = %s", (generate_password_hash(new_password), user_id))
+    execute_query(
+        "UPDATE users SET password_hash = %s, session_version = COALESCE(session_version, 1) + 1 WHERE id = %s",
+        (generate_password_hash(new_password), user_id),
+    )
     log_audit(current_user, "admin_password_reset", "user", user_id, f"Password set for {target['email']}")
     return jsonify({"success": True})
 
@@ -3125,7 +3381,7 @@ def admin_smtp_test():
     log_audit(current_user, "smtp_test", "email", target_email, "success" if ok else f"failed: {err}")
     if ok:
         return jsonify({"success": True, "message": f"Test email delivered to {target_email}."})
-    return jsonify({"error": f"SMTP Test Failed: {err}"}), 500
+    return jsonify({"error": "SMTP Test Failed. Check Email Logs." if is_prod else f"SMTP Test Failed: {err}"}), 500
 
 
 @app.route("/api/admin/cache/clear", methods=["POST"])
@@ -3489,7 +3745,7 @@ def admin_broadcast_test():
     )
     if sent_count > 0:
         return jsonify({"success": True, "message": f"Test preview sent to {current_user.email}."})
-    return jsonify({"error": f"Failed to send test preview: {send_err or 'SMTP transport unavailable'}"}), 500
+    return jsonify({"error": "Failed to send test preview. Check Email Logs." if is_prod else f"Failed to send test preview: {send_err or 'SMTP transport unavailable'}"}), 500
 
 
 @app.route("/api/admin/broadcast/send", methods=["POST"])
@@ -3566,7 +3822,7 @@ def admin_broadcast_send():
     )
 
     if sent_count == 0 and send_err:
-        return jsonify({"error": f"Broadcast delivery failed: {send_err}"}), 500
+        return jsonify({"error": "Broadcast delivery failed. Check Email Logs." if is_prod else f"Broadcast delivery failed: {send_err}"}), 500
 
     return jsonify({
         "success": True,

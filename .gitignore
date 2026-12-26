@@ -24,3 +24,7 @@ Thumbs.db
 scratch/
 *.log
 my_keys.txt
+*.pem
+*.key
+backups/
+*.sql.bak

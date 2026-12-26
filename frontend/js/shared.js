@@ -1095,6 +1095,23 @@
     refreshAuth: updateNavAuth,
   };
 
+  // ── CSRF-Protected POST Logout Handler (replaces unsafe GET /api/logout) ──
+  document.addEventListener('click', async e => {
+    const link = e.target && e.target.closest ? e.target.closest('a[href="/api/logout"]') : null;
+    if (!link) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!confirm('Sign out of your account?')) return;
+    try {
+      sessionStorage.removeItem('vroyals_user');
+      await window.fetch('/api/logout', {
+        method: 'POST',
+        headers: { 'Accept': 'application/json' },
+      });
+    } catch (_) {}
+    window.location.href = '/';
+  }, true);
+
   // Boot sequence
   ensureUnifiedNav();
   observeReveals();

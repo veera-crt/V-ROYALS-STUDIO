@@ -2,15 +2,17 @@ import base64
 import hashlib
 import hmac
 import html
+import ipaddress
 import math
 import os
 import re
 import secrets
+from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from cryptography.fernet import Fernet, InvalidToken
 from flask import request, session, current_app
 from itsdangerous import URLSafeSerializer
-from backend.database import execute_query
+from backend.database import db_cursor, execute_query, execute_returning
 
 
 ALLOWED_CATEGORIES = {"web", "cybersecurity", "project"}
@@ -24,11 +26,179 @@ def get_owner_admin_emails():
     return {e.strip().lower() for e in raw.split(",") if e.strip()}
 
 
+def _parse_valid_ip(raw):
+    if not raw or not isinstance(raw, str):
+        return ""
+    candidate = raw.strip()
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return ""
+
+
 def get_client_ip():
-    ip = request.headers.get("X-Forwarded-For", request.remote_addr or "")
-    if ip and "," in ip:
-        ip = ip.split(",")[0].strip()
-    return (ip or "")[:64]
+    """Return best non-spoofable client IP (Cloudflare Free -> Vercel edge -> remote_addr)."""
+    if os.getenv("TRUST_CLOUDFLARE_PROXY", "false").lower() == "true":
+        cf_ip = _parse_valid_ip(request.headers.get("CF-Connecting-IP", ""))
+        if cf_ip:
+            return cf_ip[:64]
+
+    if os.getenv("VERCEL") == "1":
+        real_ip = _parse_valid_ip(request.headers.get("X-Real-IP", ""))
+        if real_ip:
+            return real_ip[:64]
+        xff = request.headers.get("X-Forwarded-For", "")
+        if xff:
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            for part in reversed(parts):
+                valid = _parse_valid_ip(part)
+                if valid:
+                    return valid[:64]
+
+    direct = _parse_valid_ip(request.remote_addr or "")
+    if direct:
+        return direct[:64]
+    xff = request.headers.get("X-Forwarded-For", "")
+    if xff:
+        first = _parse_valid_ip(xff.split(",")[0])
+        if first:
+            return first[:64]
+    return ""
+
+
+# ── GITHUB-ONLY RELEASE ASSET REFERENCES & REDIRECT VALIDATION ──
+GITHUB_ASSET_RE = re.compile(
+    r"^github://([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9_.-]{1,100})/asset/(\d{1,20})$"
+)
+ALLOWED_GITHUB_REDIRECT_HOSTS = {
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "codeload.github.com",
+}
+
+
+def parse_github_asset_ref(value):
+    """Parse 'github://<owner>/<repo>/asset/<asset_id>' strictly; rejects traversal or URLs."""
+    if not value or not isinstance(value, str):
+        return None
+    s = value.strip()
+    m = GITHUB_ASSET_RE.match(s)
+    if not m:
+        return None
+    owner, repo, asset_id = m.group(1), m.group(2), m.group(3)
+    if ".." in repo or repo in (".", "..") or repo.startswith(".") or repo.endswith("."):
+        return None
+    return {
+        "owner": owner,
+        "repo": repo,
+        "asset_id": int(asset_id),
+    }
+
+
+def is_valid_delivery_ref(value, allow_legacy_https=True):
+    """Validate either a GitHub Release Asset reference or (optionally) a legacy http(s) URL."""
+    if not value or not isinstance(value, str):
+        return False
+    s = value.strip()
+    if parse_github_asset_ref(s) is not None:
+        return True
+    if allow_legacy_https:
+        return is_safe_url(s, allow_relative=False)
+    return False
+
+
+def get_delivery_source_kind(value):
+    """Safe customer-facing label for delivery backing without leaking URLs or repo names."""
+    if not value:
+        return "none"
+    if parse_github_asset_ref(str(value)) is not None:
+        return "github_asset"
+    return "legacy_link"
+
+
+def is_allowed_github_redirect(location_url):
+    """Verify GitHub API 302 Location target points strictly to an HTTPS GitHub asset host."""
+    if not location_url or not isinstance(location_url, str):
+        return False
+    u = location_url.strip()
+    if not is_safe_for_headers(u) or len(u) > 4000:
+        return False
+    parsed = urlparse(u)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in ALLOWED_GITHUB_REDIRECT_HOSTS:
+        return True
+    return host.endswith(".githubusercontent.com")
+
+
+def compute_session_fingerprint(user_row):
+    """Bind session cookies to account role, active flag, session_version, and password hash tail."""
+    uid = user_row.get("id")
+    role = user_row.get("role") or ("admin" if user_row.get("is_admin") else "user")
+    active = bool(user_row.get("is_active", True))
+    ver = int(user_row.get("session_version") or 1)
+    pw_tail = (user_row.get("password_hash") or "")[-20:]
+    msg = f"{uid}:{role}:{active}:{ver}:{pw_tail}".encode("utf-8")
+    return hmac.new(_get_signing_secret().encode("utf-8"), msg, hashlib.sha256).hexdigest()[:24]
+
+
+def db_check_rate_limit(bucket, actor_key, limit, period_seconds):
+    """Cross-container sliding-window rate limiter backed by PostgreSQL; returns True if allowed."""
+    bucket_clean = clean_text(bucket, 80) or "default"
+    actor_hash = hashlib.sha256(str(actor_key or "unknown").encode("utf-8")).hexdigest()[:48]
+    now = datetime.utcnow()
+    cutoff = now - timedelta(seconds=int(period_seconds))
+    try:
+        cnt_row = execute_query(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM security_rate_limits
+            WHERE bucket = %s AND actor_key = %s AND hit_at >= %s
+            """,
+            (bucket_clean, actor_hash, cutoff),
+            fetch_one=True,
+        )
+        if cnt_row is None:
+            return None  # Signal caller to fall back cleanly to memory cache
+        if int(cnt_row.get("cnt") or 0) >= int(limit):
+            return False
+        execute_query(
+            "INSERT INTO security_rate_limits (bucket, actor_key, hit_at) VALUES (%s, %s, %s)",
+            (bucket_clean, actor_hash, now),
+        )
+        # Opportunistic lightweight cleanup
+        if secrets.randbelow(20) == 0:
+            execute_query("DELETE FROM security_rate_limits WHERE hit_at < %s", (now - timedelta(hours=2),))
+        return True
+    except Exception:
+        return None
+
+
+def db_consume_once_token(raw_key, ttl_seconds=660):
+    """Atomically mark a one-time token (e.g., OTP signature) as consumed across all containers.
+    Returns True if newly consumed, False if already used, or None if DB is unavailable.
+    """
+    token_hash = hashlib.sha256(str(raw_key).encode("utf-8")).hexdigest()
+    now = datetime.utcnow()
+    expires_at = now + timedelta(seconds=int(ttl_seconds))
+    try:
+        with db_cursor(commit=True) as cur:
+            cur.execute("DELETE FROM used_security_tokens WHERE expires_at < %s", (now,))
+            cur.execute(
+                """
+                INSERT INTO used_security_tokens (token_hash, expires_at)
+                VALUES (%s, %s)
+                ON CONFLICT (token_hash) DO NOTHING
+                RETURNING token_hash
+                """,
+                (token_hash, expires_at),
+            )
+            inserted = cur.fetchone()
+        return inserted is not None
+    except Exception:
+        return None
 
 
 def get_csrf_token():
