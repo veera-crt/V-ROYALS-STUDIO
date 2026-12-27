@@ -24,12 +24,13 @@
     .page-hero { padding: 132px 0 48px; }
     .service-block {
       display: grid;
-      grid-template-columns: 1fr 1.05fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
       gap: 4rem;
       align-items: center;
       padding: clamp(56px, 6vw, 88px) 0;
       border-top: 1px solid var(--border);
     }
+    .service-block > * { min-width: 0; }
     .service-block.reverse .sb-visual { order: 2; }
     .service-block.reverse .sb-info { order: 1; }
     .sb-visual {
