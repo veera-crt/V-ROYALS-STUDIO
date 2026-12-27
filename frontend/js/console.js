@@ -68,7 +68,16 @@
       if (cfg && cfg.currency_symbol) currencySymbol = cfg.currency_symbol;
 
       bindConsoleEvents();
+      initAutoSave();
       await refreshAll();
+      // Restore last active tab seamlessly on reload
+      try {
+        const lastTab = sessionStorage.getItem('vr_console_tab');
+        if (lastTab && document.getElementById(`tab-${lastTab}`)) {
+          const btn = document.querySelector(`.console-tab-btn[data-tab="${lastTab}"]`);
+          if (btn && btn.offsetParent !== null) switchTab(lastTab);
+        }
+      } catch (_) {}
     } catch (e) {
       toast('Failed to authenticate console session.', 'error');
     }
@@ -77,6 +86,7 @@
   function switchTab(tabId) {
     document.querySelectorAll('.console-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
     document.querySelectorAll('.console-section').forEach(s => s.classList.toggle('active', s.id === `tab-${tabId}`));
+    try { sessionStorage.setItem('vr_console_tab', tabId); } catch (_) {}
   }
 
   async function refreshAll() {
@@ -962,6 +972,8 @@
   }
 
   async function saveAllConfigs() {
+    clearTimeout(cfgAutoSaveTimer);
+    cfgPendingChanges = {};
     const payload = {};
     document.querySelectorAll('.cfg-input').forEach(el => {
       const k = el.dataset.key;
@@ -2155,6 +2167,177 @@
   document.getElementById('gh-picker-search')?.addEventListener('input', renderGitHubRepoList);
   document.getElementById('gh-picker-refresh-btn')?.addEventListener('click', () => openGitHubPicker(ghPickerTargetId));
 
+  // ── AUTO-SAVE ENGINE (Admin Live Config Save + Admin/Manager Safe Drafts) ──
+  const AUTOSAVE_PREF_KEY = 'vr_console_autosave';
+  const DRAFT_PREFIX = 'vr_console_draft:';
+  const DRAFT_FORM_IDS = [
+    'store-product-form',
+    'service-card-form',
+    'access-grant-form',
+    'coupon-form',
+    'broadcast-form',
+    'manual-order-form',
+  ];
+  let autoSaveEnabled = true;
+  let cfgAutoSaveTimer = null;
+  let cfgPendingChanges = {};
+  let cfgInFlight = false;
+
+  function setAutoSaveStatus(text, variant = 'badge-muted') {
+    const el = document.getElementById('autosave-status');
+    if (!el) return;
+    el.className = `badge ${variant}`;
+    el.textContent = text;
+  }
+
+  function syncAutoSaveButton() {
+    const btn = document.getElementById('autosave-toggle-btn');
+    if (!btn) return;
+    btn.textContent = autoSaveEnabled ? 'Auto-Save: ON' : 'Auto-Save: OFF';
+    btn.style.borderColor = autoSaveEnabled ? 'rgba(34,197,94,0.45)' : '';
+    btn.style.color = autoSaveEnabled ? 'var(--green)' : '';
+    setAutoSaveStatus(autoSaveEnabled ? '● Auto-Save Ready' : '○ Auto-Save Paused', autoSaveEnabled ? 'badge-green' : 'badge-muted');
+  }
+
+  function fmtShortTime() {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function saveFormDraft(formEl) {
+    if (!autoSaveEnabled || !formEl || !formEl.id) return;
+    const data = {};
+    let hasValue = false;
+    formEl.querySelectorAll('input, select, textarea').forEach(field => {
+      if (!field.id) return;
+      // Security: never persist passwords or CSRF tokens in browser storage
+      if (field.type === 'password' || field.type === 'file' || field.name === 'csrf_token') return;
+      const val = field.type === 'checkbox' ? Boolean(field.checked) : field.value;
+      data[field.id] = val;
+      if (typeof val === 'string' && val.trim() !== '') hasValue = true;
+    });
+    try {
+      if (hasValue) {
+        sessionStorage.setItem(DRAFT_PREFIX + formEl.id, JSON.stringify(data));
+        setAutoSaveStatus(`● Draft saved ${fmtShortTime()}`, 'badge-gold');
+      } else {
+        sessionStorage.removeItem(DRAFT_PREFIX + formEl.id);
+      }
+    } catch (_) {}
+  }
+
+  function clearFormDraft(formId) {
+    try { sessionStorage.removeItem(DRAFT_PREFIX + formId); } catch (_) {}
+    if (autoSaveEnabled) setAutoSaveStatus(`● Saved ${fmtShortTime()}`, 'badge-green');
+  }
+
+  function restoreFormDraft(formEl) {
+    if (!formEl || !formEl.id) return;
+    try {
+      const raw = sessionStorage.getItem(DRAFT_PREFIX + formEl.id);
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object') return;
+      let restored = false;
+      Object.entries(data).forEach(([id, val]) => {
+        const field = document.getElementById(id);
+        if (!field || field.type === 'password' || field.type === 'file') return;
+        if (field.type === 'checkbox') field.checked = Boolean(val);
+        else if (typeof val === 'string') field.value = val;
+        restored = true;
+      });
+      if (restored) {
+        setAutoSaveStatus('● Draft restored', 'badge-gold');
+      }
+    } catch (_) {}
+  }
+
+  async function flushConfigAutoSave() {
+    if (!autoSaveEnabled || !isAdmin) return;
+    const keys = Object.keys(cfgPendingChanges);
+    if (!keys.length || cfgInFlight) return;
+    const batch = { ...cfgPendingChanges };
+    cfgPendingChanges = {};
+    cfgInFlight = true;
+    setAutoSaveStatus('● Saving…', 'badge-gold');
+    try {
+      const r = await fetch('/api/admin/configs/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(batch),
+      });
+      const d = await r.json();
+      if (r.ok && d.success) {
+        if (batch.currency_symbol) currencySymbol = batch.currency_symbol;
+        setAutoSaveStatus(`● Saved ${fmtShortTime()}`, 'badge-green');
+      } else {
+        setAutoSaveStatus('! Fix value to save', 'badge-red');
+      }
+    } catch (_) {
+      cfgPendingChanges = { ...batch, ...cfgPendingChanges };
+      setAutoSaveStatus('! Offline — retrying', 'badge-red');
+    } finally {
+      cfgInFlight = false;
+    }
+  }
+
+  function initAutoSave() {
+    try {
+      const pref = localStorage.getItem(AUTOSAVE_PREF_KEY);
+      if (pref === '0') autoSaveEnabled = false;
+    } catch (_) {}
+    syncAutoSaveButton();
+
+    document.getElementById('autosave-toggle-btn')?.addEventListener('click', () => {
+      autoSaveEnabled = !autoSaveEnabled;
+      try { localStorage.setItem(AUTOSAVE_PREF_KEY, autoSaveEnabled ? '1' : '0'); } catch (_) {}
+      syncAutoSaveButton();
+      toast(autoSaveEnabled ? 'Auto-Save enabled.' : 'Auto-Save paused.', 'info');
+    });
+
+    // Safe sessionStorage draft auto-save for Admin & Manager forms (never auto-submits!)
+    DRAFT_FORM_IDS.forEach(fid => {
+      const formEl = document.getElementById(fid);
+      if (!formEl) return;
+      restoreFormDraft(formEl);
+      let timer = null;
+      const scheduleDraft = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => saveFormDraft(formEl), 350);
+      };
+      formEl.addEventListener('input', scheduleDraft);
+      formEl.addEventListener('change', scheduleDraft);
+      formEl.addEventListener('reset', () => {
+        clearTimeout(timer);
+        clearFormDraft(fid);
+      });
+    });
+
+    // Live debounced server auto-save for Admin Site Configurations
+    const cfgWrap = document.getElementById('configs-container');
+    if (cfgWrap) {
+      const queueCfg = e => {
+        if (!autoSaveEnabled || !isAdmin) return;
+        const el = e.target;
+        if (!el || !el.classList || !el.classList.contains('cfg-input')) return;
+        const k = el.dataset.key;
+        if (!k) return;
+        cfgPendingChanges[k] = el.dataset.type === 'boolean' ? el.checked : el.value;
+        setAutoSaveStatus('● Unsaved changes…', 'badge-gold');
+        clearTimeout(cfgAutoSaveTimer);
+        cfgAutoSaveTimer = setTimeout(flushConfigAutoSave, 1000);
+      };
+      cfgWrap.addEventListener('input', queueCfg);
+      cfgWrap.addEventListener('change', queueCfg);
+    }
+
+    window.addEventListener('beforeunload', e => {
+      if (cfgInFlight || Object.keys(cfgPendingChanges).length > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+  }
+
   window.ConsoleApp = {
     refreshAll,
     switchTab,
@@ -2171,6 +2354,7 @@
     openCropStudio,
     resetServiceCardForm,
     openGitHubPicker,
+    clearFormDraft,
   };
 
   window.addEventListener('DOMContentLoaded', initConsole);
