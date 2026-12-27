@@ -22,8 +22,9 @@
   </script>
   <style>
     .details-layout { display: grid; grid-template-columns: 1.15fr 390px; gap: 3.5rem; align-items: start; margin-top: 2rem; }
-    .d-media { border-radius: var(--radius-lg); overflow: hidden; aspect-ratio: 16/9; border: 1px solid var(--border-hi); margin-bottom: 2rem; background: var(--surface2); box-shadow: var(--shadow-elevated); }
-    .d-media img { width: 100%; height: 100%; object-fit: cover; }
+    .d-media { border-radius: var(--radius-lg); overflow: hidden; aspect-ratio: 16/9; border: 1px solid var(--border-hi); margin-bottom: 2rem; background: var(--surface2); box-shadow: var(--shadow-elevated); position: relative; }
+    .d-media .vr-carousel-track, .d-media .vr-carousel-slide { height: 100%; }
+    .d-media img, .d-media video, .d-media iframe { width: 100%; height: 100%; object-fit: cover; display: block; }
     .feature-list { list-style: none; display: flex; flex-direction: column; gap: 0.8rem; margin: 1.25rem 0; }
     .feature-list li { display: flex; align-items: flex-start; gap: 0.75rem; color: var(--muted); font-size: 0.94rem; }
     .feature-list li .fi { color: var(--accent); flex-shrink: 0; font-weight: 700; }
@@ -91,7 +92,7 @@
 
       <div class="details-layout">
         <div>
-          <div class="d-media">
+          <div class="d-media" id="product-media-box">
             <img id="product-thumbnail" src="assets/images/work_saas.png" alt="Product Thumbnail"/>
           </div>
 
@@ -211,9 +212,19 @@
       document.getElementById('product-desc').textContent = dec(p.description);
       document.getElementById('product-version').textContent = `v${dec(p.version || '1.0')}`;
 
-      const thumbEl = document.getElementById('product-thumbnail');
-      thumbEl.src = window.VRoyals.safeUrl(p.thumbnail || 'assets/images/work_saas.png', 'assets/images/work_saas.png');
-      thumbEl.alt = dec(p.title);
+      const mediaBox = document.getElementById('product-media-box');
+      const gallerySlides = (Array.isArray(p.gallery) && p.gallery.length)
+        ? p.gallery
+        : (p.thumbnail ? [{ media_type: 'image', url: p.thumbnail, title: dec(p.title) }] : [{ media_type: 'image', url: 'assets/images/work_saas.png', title: dec(p.title) }]);
+      if (mediaBox && window.VRoyals.mountMediaCarousel) {
+        window.VRoyals.mountMediaCarousel(mediaBox, gallerySlides, { alt: dec(p.title) });
+      } else {
+        const thumbEl = document.getElementById('product-thumbnail');
+        if (thumbEl) {
+          thumbEl.src = window.VRoyals.safeUrl(p.thumbnail || 'assets/images/work_saas.png', 'assets/images/work_saas.png');
+          thumbEl.alt = dec(p.title);
+        }
+      }
 
       if (p.demo_url && window.VRoyals.safeUrl(p.demo_url, '') !== '') {
         const demoBtn = document.getElementById('demo-btn');
