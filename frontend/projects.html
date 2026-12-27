@@ -109,12 +109,24 @@
       background: var(--surface2);
       border-bottom: 1px solid var(--border);
     }
-    .card-media-wrap img {
+    .card-media-wrap img,
+    .card-media-wrap video,
+    .card-media-wrap iframe,
+    .spotlight-media video,
+    .spotlight-media iframe {
       width: 100%;
       height: 100%;
       object-fit: cover;
+      display: block;
       transition: transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
     }
+    .spotlight-media .vr-carousel-track,
+    .spotlight-media .vr-carousel-slide,
+    .card-media-wrap .vr-carousel-track,
+    .card-media-wrap .vr-carousel-slide {
+      height: 100%;
+    }
+    .spotlight-media { position: relative; }
     .store-card:hover .card-media-wrap img,
     .store-spotlight-card:hover .spotlight-media img {
       transform: scale(1.05);
@@ -129,6 +141,7 @@
       align-items: center;
       gap: 0.5rem;
       pointer-events: none;
+      z-index: 3;
     }
     .card-floating-badges .badge {
       backdrop-filter: blur(14px);
@@ -411,18 +424,15 @@
       const techChips = techStack.slice(0, 6).map(t => `<span class="tag-chip">${esc(t)}</span>`).join('');
       const isPurchased = purchasedTitles.includes(dec(p.title).toLowerCase());
       const thumbUrl = window.VRoyals.safeUrl(p.thumbnail || 'assets/images/work_saas.png', 'assets/images/work_saas.png');
+      const slides = (Array.isArray(p.gallery) && p.gallery.length)
+        ? p.gallery
+        : [{ media_type: 'image', url: thumbUrl, title: dec(p.title) }];
       const detailUrl = `project-details.html?id=${encodeURIComponent(p.id)}`;
 
       const spot = document.createElement('div');
       spot.className = 'v-card store-spotlight-card reveal visible';
       spot.innerHTML = `
-        <a href="${detailUrl}" class="spotlight-media">
-          <img src="${esc(thumbUrl)}" alt="${esc(p.title)}"/>
-          <div class="card-floating-badges">
-            <span class="badge badge-gold">${esc((p.category || 'project').toUpperCase())}</span>
-            ${p.discount_percent > 0 && !isPurchased ? `<span class="badge badge-green">${Math.round(p.discount_percent)}% OFF</span>` : ''}
-          </div>
-        </a>
+        <a href="${detailUrl}" class="spotlight-media"></a>
         <div class="spotlight-body">
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
             <span class="badge badge-orange">Featured Release</span>
@@ -449,6 +459,12 @@
             </div>
           </div>
         </div>`;
+      const spotOverlay = `
+        <div class="card-floating-badges">
+          <span class="badge badge-gold">${esc((p.category || 'project').toUpperCase())}</span>
+          ${p.discount_percent > 0 && !isPurchased ? `<span class="badge badge-green">${Math.round(p.discount_percent)}% OFF</span>` : ''}
+        </div>`;
+      window.VRoyals.mountMediaCarousel(spot.querySelector('.spotlight-media'), slides, { alt: dec(p.title), overlayHtml: spotOverlay });
       grid.appendChild(spot);
       return;
     }
@@ -460,22 +476,15 @@
       const extraTech = techStack.length > 4 ? `<span class="tag-chip">+${techStack.length - 4}</span>` : '';
       const isPurchased = purchasedTitles.includes(dec(p.title).toLowerCase());
       const thumbUrl = window.VRoyals.safeUrl(p.thumbnail || 'assets/images/work_saas.png', 'assets/images/work_saas.png');
+      const slides = (Array.isArray(p.gallery) && p.gallery.length)
+        ? p.gallery
+        : [{ media_type: 'image', url: thumbUrl, title: dec(p.title) }];
       const detailUrl = `project-details.html?id=${encodeURIComponent(p.id)}`;
 
       const card = document.createElement('div');
       card.className = 'v-card store-card reveal visible';
       card.innerHTML = `
-        <a href="${detailUrl}" class="card-media-wrap">
-          <img src="${esc(thumbUrl)}" alt="${esc(p.title)}" loading="lazy"/>
-          <div class="card-floating-badges">
-            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
-              <span class="badge badge-gold">${esc((p.category || 'project').toUpperCase())}</span>
-              ${p.badge_text ? `<span class="badge badge-orange">${esc(p.badge_text)}</span>` : ''}
-              ${isPurchased ? '<span class="badge badge-green">✓ Owned</span>' : ''}
-            </div>
-            ${p.discount_percent > 0 && !isPurchased ? `<span class="badge badge-green">${Math.round(p.discount_percent)}% OFF</span>` : ''}
-          </div>
-        </a>
+        <a href="${detailUrl}" class="card-media-wrap"></a>
         <div class="card-body">
           <a href="${detailUrl}" class="card-title-link">${esc(p.title)}</a>
           <p class="card-summary line-clamp-3">${esc(p.description)}</p>
@@ -491,6 +500,16 @@
             }
           </div>
         </div>`;
+      const cardOverlay = `
+        <div class="card-floating-badges">
+          <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+            <span class="badge badge-gold">${esc((p.category || 'project').toUpperCase())}</span>
+            ${p.badge_text ? `<span class="badge badge-orange">${esc(p.badge_text)}</span>` : ''}
+            ${isPurchased ? '<span class="badge badge-green">✓ Owned</span>' : ''}
+          </div>
+          ${p.discount_percent > 0 && !isPurchased ? `<span class="badge badge-green">${Math.round(p.discount_percent)}% OFF</span>` : ''}
+        </div>`;
+      window.VRoyals.mountMediaCarousel(card.querySelector('.card-media-wrap'), slides, { alt: dec(p.title), overlayHtml: cardOverlay });
       grid.appendChild(card);
     });
   }
