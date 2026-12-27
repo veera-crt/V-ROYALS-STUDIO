@@ -1284,22 +1284,35 @@
 </div>
 
 <!-- GitHub Release Asset Picker Modal (Read-only, zero token exposure) -->
-<div class="modal-backdrop" id="github-picker-modal">
-  <div class="modal-card" style="max-width:680px;width:95%;">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.85rem;">
+<div class="vr-modal-backdrop" id="github-picker-modal">
+  <div class="vr-modal-box" style="max-width:660px;width:95%;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;margin-bottom:1.1rem;">
       <div>
+        <span class="badge badge-gold" style="margin-bottom:0.45rem;">Read-Only GitHub Sync</span>
         <h3 style="margin:0;">Select GitHub Release Package</h3>
-        <div id="gh-picker-owner-lbl" style="font-size:0.78rem;color:var(--muted);">Connected read-only to your GitHub organization</div>
+        <p id="gh-picker-owner-lbl" style="font-size:0.82rem;color:var(--muted);margin:0.2rem 0 0;">Connected read-only to your GitHub organization</p>
       </div>
-      <div style="display:flex;gap:0.45rem;">
+      <div style="display:flex;gap:0.45rem;flex-shrink:0;">
         <button type="button" class="btn btn-ghost btn-sm" id="gh-picker-refresh-btn">Refresh</button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('github-picker-modal').classList.remove('open')">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('github-picker-modal').classList.remove('open')" aria-label="Close">✕</button>
       </div>
     </div>
-    <input type="text" id="gh-picker-search" class="vr-input" placeholder="Search private repositories..." style="margin-bottom:0.85rem;"/>
-    <div id="gh-picker-repos" style="display:grid;gap:0.5rem;max-height:220px;overflow-y:auto;margin-bottom:1rem;"></div>
-    <div id="gh-picker-releases" style="border-top:1px solid var(--border);padding-top:0.85rem;max-height:260px;overflow-y:auto;">
-      <div style="font-size:0.84rem;color:var(--muted);">Pick a repository above to browse its latest release assets.</div>
+
+    <div class="c-field" style="margin-bottom:0.9rem;">
+      <label>1. Search &amp; Select Private Repository</label>
+      <input type="text" id="gh-picker-search" placeholder="Search private repositories..."/>
+    </div>
+    <div id="gh-picker-repos" style="display:grid;gap:0.55rem;max-height:220px;overflow-y:auto;margin-bottom:1rem;padding-right:0.2rem;"></div>
+
+    <div style="border-top:1px solid var(--border);padding-top:0.95rem;">
+      <div class="mono" style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.1em;color:var(--accent);margin-bottom:0.55rem;">2. Release Files</div>
+      <div id="gh-picker-releases" style="max-height:240px;overflow-y:auto;padding-right:0.2rem;">
+        <div style="font-size:0.84rem;color:var(--muted);">Click <strong>Use Latest</strong> to auto-track future releases, or <strong>Pick File</strong> to inspect files.</div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;margin-top:1.1rem;padding-top:0.9rem;border-top:1px solid var(--border);">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('github-picker-modal').classList.remove('open')">Cancel</button>
     </div>
   </div>
 </div>

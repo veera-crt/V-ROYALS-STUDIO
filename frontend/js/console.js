@@ -2166,6 +2166,9 @@
   });
   document.getElementById('gh-picker-search')?.addEventListener('input', renderGitHubRepoList);
   document.getElementById('gh-picker-refresh-btn')?.addEventListener('click', () => openGitHubPicker(ghPickerTargetId));
+  document.getElementById('github-picker-modal')?.addEventListener('click', e => {
+    if (e.target && e.target.id === 'github-picker-modal') e.target.classList.remove('open');
+  });
 
   // ── AUTO-SAVE ENGINE (Admin Live Config Save + Admin/Manager Safe Drafts) ──
   const AUTOSAVE_PREF_KEY = 'vr_console_autosave';
