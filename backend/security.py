@@ -70,6 +70,10 @@ def get_client_ip():
 GITHUB_ASSET_RE = re.compile(
     r"^github://([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9_.-]{1,100})/asset/(\d{1,20})$"
 )
+GITHUB_LATEST_RE = re.compile(
+    r"^github://([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9_.-]{1,100})/latest(?:/([A-Za-z0-9_.()-]{1,180}))?$"
+)
+GITHUB_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 ALLOWED_GITHUB_REDIRECT_HOSTS = {
     "github.com",
     "objects.githubusercontent.com",
@@ -78,22 +82,50 @@ ALLOWED_GITHUB_REDIRECT_HOSTS = {
 }
 
 
+def is_valid_github_repo_name(repo):
+    if not repo or not isinstance(repo, str):
+        return False
+    r = repo.strip()
+    if not GITHUB_REPO_NAME_RE.match(r):
+        return False
+    return ".." not in r and not r.startswith(".") and not r.endswith(".")
+
+
 def parse_github_asset_ref(value):
-    """Parse 'github://<owner>/<repo>/asset/<asset_id>' strictly; rejects traversal or URLs."""
+    """Parse 'github://<owner>/<repo>/asset/<id>' or 'github://<owner>/<repo>/latest[/<filename>]' strictly."""
     if not value or not isinstance(value, str):
         return None
     s = value.strip()
-    m = GITHUB_ASSET_RE.match(s)
-    if not m:
-        return None
-    owner, repo, asset_id = m.group(1), m.group(2), m.group(3)
-    if ".." in repo or repo in (".", "..") or repo.startswith(".") or repo.endswith("."):
-        return None
-    return {
-        "owner": owner,
-        "repo": repo,
-        "asset_id": int(asset_id),
-    }
+
+    m_asset = GITHUB_ASSET_RE.match(s)
+    if m_asset:
+        owner, repo, asset_id = m_asset.group(1), m_asset.group(2), m_asset.group(3)
+        if not is_valid_github_repo_name(repo):
+            return None
+        return {
+            "mode": "asset",
+            "owner": owner,
+            "repo": repo,
+            "asset_id": int(asset_id),
+            "filename": None,
+        }
+
+    m_latest = GITHUB_LATEST_RE.match(s)
+    if m_latest:
+        owner, repo, filename = m_latest.group(1), m_latest.group(2), m_latest.group(3)
+        if not is_valid_github_repo_name(repo):
+            return None
+        if filename and (".." in filename or filename.startswith(".") or "/" in filename or "\\" in filename):
+            return None
+        return {
+            "mode": "latest",
+            "owner": owner,
+            "repo": repo,
+            "asset_id": None,
+            "filename": filename or None,
+        }
+
+    return None
 
 
 def is_valid_delivery_ref(value, allow_legacy_https=True):

@@ -639,13 +639,19 @@
             </div>
             <div class="c-field"><label>Tech Stack (comma separated)</label><input type="text" id="store-tech" placeholder="python,flask,postgresql"/></div>
             <div class="c-field">
-              <label>GitHub Release Asset Ref (or legacy URL)*</label>
-              <input type="text" id="store-source-link" required placeholder="github://org/repo/asset/123456789"/>
-              <span style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem;">Recommended: <code>github://owner/repo/asset/ID</code> — never exposed to buyers; delivered via authenticated redirect.</span>
+              <label>GitHub Release Ref (Auto-Latest or Asset ID)*</label>
+              <div style="display:flex;gap:0.45rem;">
+                <input type="text" id="store-source-link" required placeholder="github://v-royal-innovations/repo/latest"/>
+                <button type="button" class="btn btn-ghost btn-sm gh-picker-btn" data-target="store-source-link" style="white-space:nowrap;">Browse GitHub</button>
+              </div>
+              <span style="font-size:0.72rem;color:var(--muted);margin-top:0.25rem;">Use <code>/latest</code> so new GitHub Releases auto-update downloads without editing Admin!</span>
             </div>
             <div class="c-field">
               <label>Setup Guide Ref (optional)</label>
-              <input type="text" id="store-guide-link" placeholder="github://org/repo/asset/987654321 or https://..."/>
+              <div style="display:flex;gap:0.45rem;">
+                <input type="text" id="store-guide-link" placeholder="github://v-royal-innovations/repo/latest/GUIDE.pdf"/>
+                <button type="button" class="btn btn-ghost btn-sm gh-picker-btn" data-target="store-guide-link" style="white-space:nowrap;">Browse GitHub</button>
+              </div>
             </div>
             <div class="c-field"><label>Live Demo URL</label><input type="url" id="store-demo-link" placeholder="https://demo.example.com"/></div>
             <div class="c-field" style="justify-content:flex-end;">
@@ -794,12 +800,18 @@
               <select id="access-project" required><option value="">-- Choose Product --</option></select>
             </div>
             <div class="c-field">
-              <label>GitHub Release Asset Ref / Source*</label>
-              <input type="text" id="access-link" required placeholder="github://org/repo/asset/123456789"/>
+              <label>GitHub Release Ref / Source*</label>
+              <div style="display:flex;gap:0.45rem;">
+                <input type="text" id="access-link" required placeholder="github://v-royal-innovations/repo/latest"/>
+                <button type="button" class="btn btn-ghost btn-sm gh-picker-btn" data-target="access-link" style="white-space:nowrap;">Browse GitHub</button>
+              </div>
             </div>
             <div class="c-field">
               <label>Setup Guide Ref / URL</label>
-              <input type="text" id="access-guide-link" placeholder="github://org/repo/asset/987654321 or https://..."/>
+              <div style="display:flex;gap:0.45rem;">
+                <input type="text" id="access-guide-link" placeholder="github://v-royal-innovations/repo/latest/GUIDE.pdf"/>
+                <button type="button" class="btn btn-ghost btn-sm gh-picker-btn" data-target="access-guide-link" style="white-space:nowrap;">Browse GitHub</button>
+              </div>
             </div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
@@ -1265,6 +1277,27 @@
     <div style="display:flex;justify-content:flex-end;gap:0.65rem;margin-top:1.15rem;border-top:1px solid var(--border);padding-top:1rem;">
       <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('media-crop-modal').classList.remove('open')">Cancel</button>
       <button type="button" class="btn btn-primary btn-sm" id="crop-save-btn">Save Media</button>
+    </div>
+  </div>
+</div>
+
+<!-- GitHub Release Asset Picker Modal (Read-only, zero token exposure) -->
+<div class="modal-backdrop" id="github-picker-modal">
+  <div class="modal-card" style="max-width:680px;width:95%;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.85rem;">
+      <div>
+        <h3 style="margin:0;">Select GitHub Release Package</h3>
+        <div id="gh-picker-owner-lbl" style="font-size:0.78rem;color:var(--muted);">Connected read-only to your GitHub organization</div>
+      </div>
+      <div style="display:flex;gap:0.45rem;">
+        <button type="button" class="btn btn-ghost btn-sm" id="gh-picker-refresh-btn">Refresh</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('github-picker-modal').classList.remove('open')">✕</button>
+      </div>
+    </div>
+    <input type="text" id="gh-picker-search" class="vr-input" placeholder="Search private repositories..." style="margin-bottom:0.85rem;"/>
+    <div id="gh-picker-repos" style="display:grid;gap:0.5rem;max-height:220px;overflow-y:auto;margin-bottom:1rem;"></div>
+    <div id="gh-picker-releases" style="border-top:1px solid var(--border);padding-top:0.85rem;max-height:260px;overflow-y:auto;">
+      <div style="font-size:0.84rem;color:var(--muted);">Pick a repository above to browse its latest release assets.</div>
     </div>
   </div>
 </div>

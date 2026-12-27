@@ -1,3 +1,4 @@
+import sys
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -41,8 +42,8 @@ def encrypt_existing_delivery_links():
         return 0
 
 
-def init_db():
-    ok = ensure_database_schema(seed_defaults=True)
+def init_db(seed_defaults=False):
+    ok = ensure_database_schema(seed_defaults=seed_defaults)
     if ok:
         enc_rows = encrypt_existing_delivery_links()
         print(f"✅ Database synchronization complete. Tables, migrations, and default configurations verified. Encrypted {enc_rows} record(s) at rest.")
@@ -51,4 +52,5 @@ def init_db():
 
 
 if __name__ == "__main__":
-    init_db()
+    # Never auto-seed sample demo products unless explicitly requested with --seed-demo
+    init_db(seed_defaults="--seed-demo" in sys.argv)

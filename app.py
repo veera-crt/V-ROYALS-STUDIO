@@ -79,6 +79,7 @@ from backend.security import (
     is_same_origin_request,
     is_valid_delivery_ref,
     is_valid_email,
+    is_valid_github_repo_name,
     log_audit,
     mask_email,
     normalize_media_url,
@@ -957,19 +958,58 @@ def _resolve_and_redirect_delivery(raw_ref, actor_user, target_label, reel_id, k
             app.logger.error("GITHUB_TOKEN missing while resolving private GitHub Release Asset.")
             return jsonify({"error": "Secure download service is temporarily unavailable."}), 503
 
-        api_url = (
-            f"https://api.github.com/repos/{urllib.parse.quote(gh_ref['owner'], safe='')}"
-            f"/{urllib.parse.quote(gh_ref['repo'], safe='')}/releases/assets/{gh_ref['asset_id']}"
-        )
+        gh_headers = {
+            "Authorization": f"Bearer {github_token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "V-Royals-Studio-Vault",
+        }
+        owner_q = urllib.parse.quote(gh_ref["owner"], safe="")
+        repo_q = urllib.parse.quote(gh_ref["repo"], safe="")
+        asset_id = gh_ref.get("asset_id")
+
+        # Auto-resolve latest published GitHub Release asset when using github://owner/repo/latest[/filename]
+        if gh_ref.get("mode") == "latest":
+            cache_key = f"gh_latest_asset:{gh_ref['owner'].lower()}/{gh_ref['repo'].lower()}:{gh_ref.get('filename') or '*'}"
+            cached_aid = db_cache.get(cache_key, timeout=60)
+            if cached_aid:
+                asset_id = int(cached_aid)
+            else:
+                latest_api = f"https://api.github.com/repos/{owner_q}/{repo_q}/releases/latest"
+                try:
+                    rel_resp = requests.get(
+                        latest_api,
+                        headers={**gh_headers, "Accept": "application/vnd.github+json"},
+                        timeout=15,
+                    )
+                except requests.RequestException:
+                    log_audit(actor_user, f"vault_{kind}_github_error", "user_reels", reel_id, f"GitHub latest lookup unreachable ({target_label})")
+                    return jsonify({"error": "Unable to reach release distribution server. Please try again."}), 502
+
+                if rel_resp.status_code == 404:
+                    log_audit(actor_user, f"vault_{kind}_asset_not_found", "user_reels", reel_id, f"No latest release found ({target_label})")
+                    return jsonify({"error": "No published release found for this project yet."}), 404
+                if rel_resp.status_code != 200:
+                    log_audit(actor_user, f"vault_{kind}_github_status", "user_reels", reel_id, f"GitHub latest HTTP {rel_resp.status_code} ({target_label})")
+                    return jsonify({"error": "Could not resolve the latest release right now."}), 502
+
+                assets = (rel_resp.json() or {}).get("assets") or []
+                wanted = gh_ref.get("filename")
+                chosen = None
+                if wanted:
+                    chosen = next((a for a in assets if str(a.get("name") or "").lower() == wanted.lower()), None)
+                else:
+                    chosen = next((a for a in assets if str(a.get("name") or "").lower().endswith(".zip")), None) or (assets[0] if assets else None)
+                if not chosen or not chosen.get("id"):
+                    log_audit(actor_user, f"vault_{kind}_asset_not_found", "user_reels", reel_id, f"No matching asset in latest release ({target_label})")
+                    return jsonify({"error": "No downloadable package file found in the latest release."}), 404
+                asset_id = int(chosen["id"])
+                db_cache.set(cache_key, asset_id)
+
+        api_url = f"https://api.github.com/repos/{owner_q}/{repo_q}/releases/assets/{int(asset_id)}"
         try:
             gh_resp = requests.get(
                 api_url,
-                headers={
-                    "Authorization": f"Bearer {github_token}",
-                    "Accept": "application/octet-stream",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                    "User-Agent": "V-Royals-Studio-Vault",
-                },
+                headers={**gh_headers, "Accept": "application/octet-stream"},
                 allow_redirects=False,
                 timeout=15,
             )
@@ -2925,14 +2965,14 @@ def _validate_store_payload(data):
 
     source_link = clean_text(data.get("source_code_link"), 1000)
     if not source_link or not is_valid_delivery_ref(source_link, allow_legacy_https=True):
-        return None, "Source package must be github://<owner>/<repo>/asset/<asset_id> or a valid http(s) URL."
+        return None, "Source package must be github://<owner>/<repo>/latest, github://<owner>/<repo>/asset/<id>, or a valid http(s) URL."
     gh_src = parse_github_asset_ref(source_link)
     if gh_src and GITHUB_ALLOWED_OWNER and gh_src["owner"].lower() != GITHUB_ALLOWED_OWNER.lower():
         return None, f"GitHub owner must match allowed org/owner ({GITHUB_ALLOWED_OWNER})."
 
     guide_link = clean_text(data.get("guide_link"), 1000)
     if guide_link and not is_valid_delivery_ref(guide_link, allow_legacy_https=True):
-        return None, "Setup guide must be github://<owner>/<repo>/asset/<asset_id> or a valid http(s) URL."
+        return None, "Setup guide must be github://<owner>/<repo>/latest, github://<owner>/<repo>/asset/<id>, or a valid http(s) URL."
     gh_guide = parse_github_asset_ref(guide_link) if guide_link else None
     if gh_guide and GITHUB_ALLOWED_OWNER and gh_guide["owner"].lower() != GITHUB_ALLOWED_OWNER.lower():
         return None, f"GitHub guide owner must match allowed org/owner ({GITHUB_ALLOWED_OWNER})."
@@ -2979,6 +3019,117 @@ def _clear_store_caches():
     db_cache.delete("store_products_top")
     db_cache.delete("homepage_showcase")
     db_cache.delete("overall_stats")
+
+
+@app.route("/api/manage/github/repos")
+@login_required
+@manager_required
+@rate_limit(limit=30, period=60)
+def manage_github_repos():
+    """Staff-only read-only listing of private repos in GITHUB_ALLOWED_OWNER (zero token exposure)."""
+    github_token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    owner = GITHUB_ALLOWED_OWNER
+    if not github_token:
+        return jsonify({"error": "GITHUB_TOKEN is not configured on the server."}), 503
+    if not owner:
+        return jsonify({"error": "GITHUB_ALLOWED_OWNER is not configured on the server."}), 503
+
+    gh_headers = {
+        "Authorization": f"Bearer {github_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "V-Royals-Studio-Vault",
+    }
+    owner_q = urllib.parse.quote(owner, safe="")
+    try:
+        resp = requests.get(f"https://api.github.com/orgs/{owner_q}/repos?type=all&sort=updated&per_page=100", headers=gh_headers, timeout=12)
+        if resp.status_code in (403, 404):
+            resp = requests.get("https://api.github.com/user/repos?affiliation=owner,organization_member&sort=updated&per_page=100", headers=gh_headers, timeout=12)
+    except requests.RequestException:
+        return jsonify({"error": "Unable to reach GitHub API right now."}), 502
+
+    if resp.status_code != 200:
+        return jsonify({"error": "GitHub rejected repository listing. Check token permissions."}), 502
+
+    raw_repos = resp.json() if isinstance(resp.json(), list) else []
+    repos = []
+    for r in raw_repos:
+        r_owner = ((r.get("owner") or {}).get("login") or "").strip()
+        r_name = (r.get("name") or "").strip()
+        if r_owner.lower() != owner.lower() or not is_valid_github_repo_name(r_name):
+            continue
+        repos.append({
+            "name": r_name,
+            "full_name": f"{r_owner}/{r_name}",
+            "private": bool(r.get("private", True)),
+            "updated_at": r.get("updated_at"),
+            "latest_ref": f"github://{r_owner}/{r_name}/latest",
+        })
+    return jsonify({"owner": owner, "repos": repos})
+
+
+@app.route("/api/manage/github/repos/<repo>/releases")
+@login_required
+@manager_required
+@rate_limit(limit=30, period=60)
+def manage_github_repo_releases(repo):
+    """Staff-only read-only listing of releases & downloadable assets for a repo in GITHUB_ALLOWED_OWNER."""
+    if not is_valid_github_repo_name(repo):
+        return jsonify({"error": "Invalid repository name."}), 400
+    github_token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    owner = GITHUB_ALLOWED_OWNER
+    if not github_token or not owner:
+        return jsonify({"error": "GitHub integration is not fully configured on the server."}), 503
+
+    gh_headers = {
+        "Authorization": f"Bearer {github_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "V-Royals-Studio-Vault",
+    }
+    owner_q = urllib.parse.quote(owner, safe="")
+    repo_q = urllib.parse.quote(repo, safe="")
+    try:
+        resp = requests.get(f"https://api.github.com/repos/{owner_q}/{repo_q}/releases?per_page=10", headers=gh_headers, timeout=12)
+    except requests.RequestException:
+        return jsonify({"error": "Unable to reach GitHub API right now."}), 502
+
+    if resp.status_code == 404:
+        return jsonify({"error": "Repository not found or not accessible by token."}), 404
+    if resp.status_code != 200:
+        return jsonify({"error": "Unable to load releases for this repository."}), 502
+
+    raw_rels = resp.json() if isinstance(resp.json(), list) else []
+    releases = []
+    for idx, rel in enumerate(raw_rels):
+        if rel.get("draft"):
+            continue
+        assets = []
+        for a in (rel.get("assets") or []):
+            aname = str(a.get("name") or "")
+            aid = a.get("id")
+            if not aid or not aname:
+                continue
+            assets.append({
+                "id": int(aid),
+                "name": aname,
+                "size": int(a.get("size") or 0),
+                "asset_ref": f"github://{owner}/{repo}/asset/{int(aid)}",
+                "latest_file_ref": f"github://{owner}/{repo}/latest/{aname}",
+            })
+        releases.append({
+            "tag_name": rel.get("tag_name") or "",
+            "name": rel.get("name") or rel.get("tag_name") or "Release",
+            "is_latest": idx == 0 and not rel.get("prerelease"),
+            "published_at": rel.get("published_at"),
+            "assets": assets,
+        })
+    return jsonify({
+        "owner": owner,
+        "repo": repo,
+        "latest_ref": f"github://{owner}/{repo}/latest",
+        "releases": releases,
+    })
 
 
 @app.route("/api/admin/store/add", methods=["POST"])

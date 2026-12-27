@@ -2024,6 +2024,137 @@
     });
   }
 
+  // ── GitHub Read-Only Release Picker (zero token exposure, /latest auto-resolve) ──
+  let ghPickerTargetId = null;
+  let ghPickerRepos = [];
+
+  function fmtBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${n} B`;
+  }
+
+  function applyGitHubRef(refValue) {
+    const target = ghPickerTargetId ? document.getElementById(ghPickerTargetId) : null;
+    if (target) {
+      target.value = refValue;
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    document.getElementById('github-picker-modal')?.classList.remove('open');
+    toast('Linked GitHub Release package!', 'success');
+  }
+
+  function renderGitHubRepoList() {
+    const wrap = document.getElementById('gh-picker-repos');
+    if (!wrap) return;
+    const q = (document.getElementById('gh-picker-search')?.value || '').trim().toLowerCase();
+    const list = ghPickerRepos.filter(r => !q || (r.name || '').toLowerCase().includes(q));
+    if (!list.length) {
+      wrap.innerHTML = '<div style="font-size:0.84rem;color:var(--muted);padding:0.75rem;">No matching repositories found. Check your GITHUB_TOKEN repository access.</div>';
+      return;
+    }
+    wrap.innerHTML = '';
+    list.forEach(r => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:0.65rem;padding:0.65rem 0.85rem;background:var(--surface2);border:1px solid var(--border);border-radius:12px;flex-wrap:wrap;';
+      row.innerHTML = `
+        <div style="min-width:0;">
+          <div style="font-weight:600;font-size:0.9rem;">${esc()(r.name)} <span class="badge ${r.private ? 'badge-gold' : 'badge-muted'}" style="margin-left:0.35rem;font-size:0.62rem;">${r.private ? 'PRIVATE' : 'PUBLIC'}</span></div>
+          <div class="mono" style="font-size:0.72rem;color:var(--muted);">${esc()(r.latest_ref)}</div>
+        </div>
+        <div style="display:flex;gap:0.4rem;">
+          <button type="button" class="btn btn-primary btn-sm gh-use-latest">Use Latest</button>
+          <button type="button" class="btn btn-ghost btn-sm gh-view-rels">Pick File</button>
+        </div>`;
+      row.querySelector('.gh-use-latest').addEventListener('click', () => applyGitHubRef(r.latest_ref));
+      row.querySelector('.gh-view-rels').addEventListener('click', () => loadGitHubRepoReleases(r.name));
+      wrap.appendChild(row);
+    });
+  }
+
+  async function loadGitHubRepoReleases(repoName) {
+    const relWrap = document.getElementById('gh-picker-releases');
+    if (!relWrap) return;
+    relWrap.innerHTML = `<div style="font-size:0.84rem;color:var(--muted);">Loading releases for <strong>${esc()(repoName)}</strong>...</div>`;
+    try {
+      const resp = await fetch(`/api/manage/github/repos/${encodeURIComponent(repoName)}/releases`);
+      const data = await resp.json();
+      if (!resp.ok) {
+        relWrap.innerHTML = `<div style="font-size:0.84rem;color:#f87171;">${esc()(data.error || 'Could not load releases.')}</div>`;
+        return;
+      }
+      const rels = data.releases || [];
+      if (!rels.length) {
+        relWrap.innerHTML = '<div style="font-size:0.84rem;color:var(--muted);">No published releases yet in this repo. Upload a ZIP in GitHub Releases first.</div>';
+        return;
+      }
+      relWrap.innerHTML = '';
+      rels.forEach(rel => {
+        const box = document.createElement('div');
+        box.style.cssText = 'margin-bottom:0.85rem;padding:0.75rem;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:12px;';
+        box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
+          <strong style="font-size:0.86rem;">${esc()(rel.name)} <span class="mono" style="color:var(--accent);font-size:0.75rem;">${esc()(rel.tag_name)}</span></strong>
+          ${rel.is_latest ? '<span class="badge badge-green">LATEST</span>' : ''}
+        </div>
+        <div class="gh-assets-list" style="display:grid;gap:0.4rem;"></div>`;
+        const aList = box.querySelector('.gh-assets-list');
+        if (!rel.assets || !rel.assets.length) {
+          aList.innerHTML = '<span style="font-size:0.78rem;color:var(--muted);">No attached release files.</span>';
+        } else {
+          rel.assets.forEach(a => {
+            const aRow = document.createElement('div');
+            aRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;font-size:0.8rem;';
+            aRow.innerHTML = `
+              <span>${esc()(a.name)} <span style="color:var(--muted);">(${fmtBytes(a.size)})</span></span>
+              <div style="display:flex;gap:0.35rem;">
+                ${rel.is_latest ? `<button type="button" class="btn btn-primary btn-sm gh-pick-latest-file">Always Latest</button>` : ''}
+                <button type="button" class="btn btn-ghost btn-sm gh-pick-pinned">Pin Version</button>
+              </div>`;
+            aRow.querySelector('.gh-pick-latest-file')?.addEventListener('click', () => applyGitHubRef(a.latest_file_ref));
+            aRow.querySelector('.gh-pick-pinned').addEventListener('click', () => applyGitHubRef(a.asset_ref));
+            aList.appendChild(aRow);
+          });
+        }
+        relWrap.appendChild(box);
+      });
+    } catch (e) {
+      relWrap.innerHTML = '<div style="font-size:0.84rem;color:#f87171;">Network error loading releases.</div>';
+    }
+  }
+
+  async function openGitHubPicker(targetInputId) {
+    ghPickerTargetId = targetInputId;
+    const modal = document.getElementById('github-picker-modal');
+    const reposWrap = document.getElementById('gh-picker-repos');
+    const relWrap = document.getElementById('gh-picker-releases');
+    if (!modal || !reposWrap) return;
+    modal.classList.add('open');
+    reposWrap.innerHTML = '<div style="font-size:0.84rem;color:var(--muted);padding:0.75rem;">Loading private repositories from GitHub...</div>';
+    if (relWrap) relWrap.innerHTML = '<div style="font-size:0.84rem;color:var(--muted);">Pick a repository above to browse its releases.</div>';
+    try {
+      const resp = await fetch('/api/manage/github/repos');
+      const data = await resp.json();
+      if (!resp.ok) {
+        reposWrap.innerHTML = `<div style="font-size:0.84rem;color:#f87171;padding:0.75rem;">${esc()(data.error || 'Could not load GitHub repositories.')}</div>`;
+        return;
+      }
+      const lbl = document.getElementById('gh-picker-owner-lbl');
+      if (lbl && data.owner) lbl.textContent = `Connected read-only to ${data.owner}`;
+      ghPickerRepos = data.repos || [];
+      renderGitHubRepoList();
+    } catch (e) {
+      reposWrap.innerHTML = '<div style="font-size:0.84rem;color:#f87171;padding:0.75rem;">Network error contacting GitHub.</div>';
+    }
+  }
+
+  document.addEventListener('click', e => {
+    const btn = e.target && e.target.closest ? e.target.closest('.gh-picker-btn') : null;
+    if (btn && btn.dataset.target) openGitHubPicker(btn.dataset.target);
+  });
+  document.getElementById('gh-picker-search')?.addEventListener('input', renderGitHubRepoList);
+  document.getElementById('gh-picker-refresh-btn')?.addEventListener('click', () => openGitHubPicker(ghPickerTargetId));
+
   window.ConsoleApp = {
     refreshAll,
     switchTab,
@@ -2039,6 +2170,7 @@
     applyBroadcastPreset,
     openCropStudio,
     resetServiceCardForm,
+    openGitHubPicker,
   };
 
   window.addEventListener('DOMContentLoaded', initConsole);
