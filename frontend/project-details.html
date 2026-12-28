@@ -63,7 +63,7 @@
         <div class="nav-profile-pill">
           <span class="user-avatar-placeholder">U</span>
           <span class="user-name-placeholder" style="font-size:0.8rem;font-weight:600;">User</span>
-          <a href="/api/logout" class="nav-logout-btn" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" title="Sign out">
+          <a href="/api/logout" class="nav-logout-btn" title="Sign out">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           </a>
         </div>
@@ -79,7 +79,7 @@
   <a href="projects.html">Store</a><a href="about.html">About</a>
   <a href="login.html" class="nav-logged-out">Login</a>
   <a href="my-reels.html" class="nav-logged-in" style="color:var(--accent);">Your Items</a>
-  <a href="/api/logout" class="nav-logged-in" onclick="event.preventDefault(); if (confirm('Sign out?')) { sessionStorage.removeItem('vroyals_user'); window.location.href='/api/logout'; }" style="color:var(--muted);">Sign Out</a>
+  <a href="/api/logout" class="nav-logged-in" style="color:var(--muted);">Sign Out</a>
   <a href="contact.html" style="color:var(--accent);">Hire Me →</a>
 </div>
 

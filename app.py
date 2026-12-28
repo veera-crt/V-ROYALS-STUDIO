@@ -167,6 +167,10 @@ class SimpleCache:
     def delete(self, key):
         self._cache.pop(key, None)
 
+    def delete_prefix(self, prefix):
+        for k in [k for k in self._cache if k.startswith(prefix)]:
+            self._cache.pop(k, None)
+
     def clear(self):
         self._cache.clear()
 
@@ -726,11 +730,26 @@ def api_logout():
     if current_user.is_authenticated:
         log_audit(current_user, "user_logout", "user", current_user.id)
         logout_user()
+    # session.clear() wipes Flask-Login's session["_remember"] = "clear" flag,
+    # so explicitly delete the remember cookie on the response with matching attributes.
     session.clear()
+    session.permanent = False
     get_csrf_token()
     if _wants_json_response():
-        return jsonify({"success": True, "redirect": url_for("index")})
-    return redirect(url_for("index"))
+        resp = jsonify({"success": True, "redirect": url_for("index")})
+    else:
+        resp = redirect(url_for("index"))
+    remember_cookie = app.config.get("REMEMBER_COOKIE_NAME", "remember_token")
+    if remember_cookie in request.cookies:
+        resp.delete_cookie(
+            remember_cookie,
+            domain=app.config.get("REMEMBER_COOKIE_DOMAIN"),
+            path=app.config.get("REMEMBER_COOKIE_PATH", "/"),
+            secure=app.config.get("REMEMBER_COOKIE_SECURE", is_prod),
+            httponly=app.config.get("REMEMBER_COOKIE_HTTPONLY", True),
+            samesite=app.config.get("REMEMBER_COOKIE_SAMESITE", "Lax"),
+        )
+    return resp
 
 
 @app.route("/api/auth/forgot-password", methods=["POST"])
@@ -962,48 +981,57 @@ def _resolve_and_redirect_delivery(raw_ref, actor_user, target_label, reel_id, k
             "Authorization": f"Bearer {github_token}",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "V-Royals-Studio-Vault",
+            "Cache-Control": "no-cache",
         }
         owner_q = urllib.parse.quote(gh_ref["owner"], safe="")
         repo_q = urllib.parse.quote(gh_ref["repo"], safe="")
         asset_id = gh_ref.get("asset_id")
+        is_latest_mode = gh_ref.get("mode") == "latest"
+        used_cached_latest = False
+        latest_cache_key = f"gh_latest_asset:{gh_ref['owner'].lower()}/{gh_ref['repo'].lower()}:{gh_ref.get('filename') or '*'}"
+
+        def _resolve_latest_asset_id():
+            latest_api = f"https://api.github.com/repos/{owner_q}/{repo_q}/releases/latest"
+            try:
+                rel_resp = requests.get(
+                    latest_api,
+                    headers={**gh_headers, "Accept": "application/vnd.github+json"},
+                    timeout=15,
+                )
+            except requests.RequestException:
+                log_audit(actor_user, f"vault_{kind}_github_error", "user_reels", reel_id, f"GitHub latest lookup unreachable ({target_label})")
+                return None, (jsonify({"error": "Unable to reach release distribution server. Please try again."}), 502)
+
+            if rel_resp.status_code == 404:
+                log_audit(actor_user, f"vault_{kind}_asset_not_found", "user_reels", reel_id, f"No latest release found ({target_label})")
+                return None, (jsonify({"error": "No published release found for this project yet."}), 404)
+            if rel_resp.status_code != 200:
+                log_audit(actor_user, f"vault_{kind}_github_status", "user_reels", reel_id, f"GitHub latest HTTP {rel_resp.status_code} ({target_label})")
+                return None, (jsonify({"error": "Could not resolve the latest release right now."}), 502)
+
+            assets = (rel_resp.json() or {}).get("assets") or []
+            wanted = gh_ref.get("filename")
+            if wanted:
+                chosen = next((a for a in assets if str(a.get("name") or "").lower() == wanted.lower()), None)
+            else:
+                chosen = next((a for a in assets if str(a.get("name") or "").lower().endswith(".zip")), None) or (assets[0] if assets else None)
+            if not chosen or not chosen.get("id"):
+                log_audit(actor_user, f"vault_{kind}_asset_not_found", "user_reels", reel_id, f"No matching asset in latest release ({target_label})")
+                return None, (jsonify({"error": "No downloadable package file found in the latest release."}), 404)
+            resolved_id = int(chosen["id"])
+            db_cache.set(latest_cache_key, resolved_id)
+            return resolved_id, None
 
         # Auto-resolve latest published GitHub Release asset when using github://owner/repo/latest[/filename]
-        if gh_ref.get("mode") == "latest":
-            cache_key = f"gh_latest_asset:{gh_ref['owner'].lower()}/{gh_ref['repo'].lower()}:{gh_ref.get('filename') or '*'}"
-            cached_aid = db_cache.get(cache_key, timeout=60)
+        if is_latest_mode:
+            cached_aid = db_cache.get(latest_cache_key, timeout=60)
             if cached_aid:
                 asset_id = int(cached_aid)
+                used_cached_latest = True
             else:
-                latest_api = f"https://api.github.com/repos/{owner_q}/{repo_q}/releases/latest"
-                try:
-                    rel_resp = requests.get(
-                        latest_api,
-                        headers={**gh_headers, "Accept": "application/vnd.github+json"},
-                        timeout=15,
-                    )
-                except requests.RequestException:
-                    log_audit(actor_user, f"vault_{kind}_github_error", "user_reels", reel_id, f"GitHub latest lookup unreachable ({target_label})")
-                    return jsonify({"error": "Unable to reach release distribution server. Please try again."}), 502
-
-                if rel_resp.status_code == 404:
-                    log_audit(actor_user, f"vault_{kind}_asset_not_found", "user_reels", reel_id, f"No latest release found ({target_label})")
-                    return jsonify({"error": "No published release found for this project yet."}), 404
-                if rel_resp.status_code != 200:
-                    log_audit(actor_user, f"vault_{kind}_github_status", "user_reels", reel_id, f"GitHub latest HTTP {rel_resp.status_code} ({target_label})")
-                    return jsonify({"error": "Could not resolve the latest release right now."}), 502
-
-                assets = (rel_resp.json() or {}).get("assets") or []
-                wanted = gh_ref.get("filename")
-                chosen = None
-                if wanted:
-                    chosen = next((a for a in assets if str(a.get("name") or "").lower() == wanted.lower()), None)
-                else:
-                    chosen = next((a for a in assets if str(a.get("name") or "").lower().endswith(".zip")), None) or (assets[0] if assets else None)
-                if not chosen or not chosen.get("id"):
-                    log_audit(actor_user, f"vault_{kind}_asset_not_found", "user_reels", reel_id, f"No matching asset in latest release ({target_label})")
-                    return jsonify({"error": "No downloadable package file found in the latest release."}), 404
-                asset_id = int(chosen["id"])
-                db_cache.set(cache_key, asset_id)
+                asset_id, err_resp = _resolve_latest_asset_id()
+                if err_resp:
+                    return err_resp
 
         api_url = f"https://api.github.com/repos/{owner_q}/{repo_q}/releases/assets/{int(asset_id)}"
         try:
@@ -1016,6 +1044,24 @@ def _resolve_and_redirect_delivery(raw_ref, actor_user, target_label, reel_id, k
         except requests.RequestException:
             log_audit(actor_user, f"vault_{kind}_github_error", "user_reels", reel_id, f"GitHub API unreachable ({target_label})")
             return jsonify({"error": "Unable to reach release distribution server. Please try again."}), 502
+
+        # If a cached latest asset_id was deleted/replaced by a new release, evict and re-resolve once.
+        if gh_resp.status_code == 404 and is_latest_mode and used_cached_latest:
+            db_cache.delete(latest_cache_key)
+            asset_id, err_resp = _resolve_latest_asset_id()
+            if err_resp:
+                return err_resp
+            api_url = f"https://api.github.com/repos/{owner_q}/{repo_q}/releases/assets/{int(asset_id)}"
+            try:
+                gh_resp = requests.get(
+                    api_url,
+                    headers={**gh_headers, "Accept": "application/octet-stream"},
+                    allow_redirects=False,
+                    timeout=15,
+                )
+            except requests.RequestException:
+                log_audit(actor_user, f"vault_{kind}_github_error", "user_reels", reel_id, f"GitHub API unreachable ({target_label})")
+                return jsonify({"error": "Unable to reach release distribution server. Please try again."}), 502
 
         if gh_resp.status_code in (301, 302, 303, 307, 308):
             location = gh_resp.headers.get("Location", "")
@@ -3019,6 +3065,7 @@ def _clear_store_caches():
     db_cache.delete("store_products_top")
     db_cache.delete("homepage_showcase")
     db_cache.delete("overall_stats")
+    db_cache.delete_prefix("gh_latest_asset:")
 
 
 @app.route("/api/manage/github/repos")
@@ -3039,6 +3086,7 @@ def manage_github_repos():
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "V-Royals-Studio-Vault",
+        "Cache-Control": "no-cache",
     }
     owner_q = urllib.parse.quote(owner, safe="")
     try:
@@ -3086,11 +3134,12 @@ def manage_github_repo_releases(repo):
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "V-Royals-Studio-Vault",
+        "Cache-Control": "no-cache",
     }
     owner_q = urllib.parse.quote(owner, safe="")
     repo_q = urllib.parse.quote(repo, safe="")
     try:
-        resp = requests.get(f"https://api.github.com/repos/{owner_q}/{repo_q}/releases?per_page=10", headers=gh_headers, timeout=12)
+        resp = requests.get(f"https://api.github.com/repos/{owner_q}/{repo_q}/releases?per_page=20", headers=gh_headers, timeout=12)
     except requests.RequestException:
         return jsonify({"error": "Unable to reach GitHub API right now."}), 502
 
@@ -3099,11 +3148,40 @@ def manage_github_repo_releases(repo):
     if resp.status_code != 200:
         return jsonify({"error": "Unable to load releases for this repository."}), 502
 
+    # Invalidate cached latest asset ID for this repo whenever staff refreshes releases
+    db_cache.delete_prefix(f"gh_latest_asset:{owner.lower()}/{repo.lower()}:")
+
+    # Determine authoritative latest release from GitHub instead of relying on raw list index 0
+    # (drafts, prereleases, or tag order can otherwise make index 0 misleading).
+    latest_id = None
+    latest_lookup_ok = False
+    try:
+        latest_resp = requests.get(f"https://api.github.com/repos/{owner_q}/{repo_q}/releases/latest", headers=gh_headers, timeout=12)
+        if latest_resp.status_code == 200:
+            latest_data = latest_resp.json() or {}
+            if latest_data.get("id"):
+                latest_id = int(latest_data["id"])
+            latest_lookup_ok = True
+        elif latest_resp.status_code == 404:
+            latest_lookup_ok = True
+    except requests.RequestException:
+        pass
+
     raw_rels = resp.json() if isinstance(resp.json(), list) else []
+    published_rels = [rel for rel in raw_rels if isinstance(rel, dict) and not rel.get("draft")]
+    published_rels.sort(key=lambda r: str(r.get("published_at") or r.get("created_at") or ""), reverse=True)
+
+    fallback_latest_id = None
+    if not latest_lookup_ok:
+        for rel in published_rels:
+            if not rel.get("prerelease") and rel.get("id"):
+                fallback_latest_id = int(rel["id"])
+                break
+
     releases = []
-    for idx, rel in enumerate(raw_rels):
-        if rel.get("draft"):
-            continue
+    for rel in published_rels:
+        rid = int(rel["id"]) if rel.get("id") else None
+        is_latest = bool(rid and ((latest_id and rid == latest_id) or (not latest_lookup_ok and rid == fallback_latest_id)))
         assets = []
         for a in (rel.get("assets") or []):
             aname = str(a.get("name") or "")
@@ -3118,10 +3196,12 @@ def manage_github_repo_releases(repo):
                 "latest_file_ref": f"github://{owner}/{repo}/latest/{aname}",
             })
         releases.append({
+            "id": rid,
             "tag_name": rel.get("tag_name") or "",
             "name": rel.get("name") or rel.get("tag_name") or "Release",
-            "is_latest": idx == 0 and not rel.get("prerelease"),
-            "published_at": rel.get("published_at"),
+            "is_latest": is_latest,
+            "is_prerelease": bool(rel.get("prerelease")),
+            "published_at": rel.get("published_at") or rel.get("created_at"),
             "assets": assets,
         })
     return jsonify({

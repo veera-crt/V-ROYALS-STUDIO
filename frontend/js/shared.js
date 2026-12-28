@@ -1102,14 +1102,42 @@
     e.preventDefault();
     e.stopImmediatePropagation();
     if (!confirm('Sign out of your account?')) return;
+
+    const refreshCsrf = async () => {
+      const st = await originalFetch('/api/user/status', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (st.ok) {
+        const stJson = await st.json();
+        if (stJson && stJson.csrf_token) csrfToken = stJson.csrf_token;
+      }
+    };
+
     try {
-      sessionStorage.removeItem('vroyals_user');
-      await window.fetch('/api/logout', {
+      if (!csrfToken) await refreshCsrf();
+      let resp = await window.fetch('/api/logout', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Accept': 'application/json' },
       });
-    } catch (_) {}
-    window.location.href = '/';
+      if (resp.status === 403) {
+        await refreshCsrf();
+        resp = await window.fetch('/api/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Accept': 'application/json' },
+        });
+      }
+      if (!resp.ok) {
+        showToast('Could not sign out. Please refresh the page and try again.', 'error');
+        return;
+      }
+      sessionStorage.removeItem('vroyals_user');
+      window.location.href = '/';
+    } catch (_) {
+      showToast('Network error while signing out. Please try again.', 'error');
+    }
   }, true);
 
   // Boot sequence
